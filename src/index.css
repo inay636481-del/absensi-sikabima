@@ -1,0 +1,227 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-obsidian: #060605;
+  --color-onyx: #0d0c09;
+  --color-charcoal: #14120e;
+  --color-gold-100: #fbf0c4;
+  --color-gold-200: #f5d87d;
+  --color-gold-300: #e8c352;
+  --color-gold-400: #d4af37;
+  --color-gold-500: #b88c1e;
+  --color-gold-600: #8f6912;
+  --color-champagne: #a9a18e;
+}
+
+:root {
+  color-scheme: dark;
+  --gold-gradient: linear-gradient(135deg, #f6da78 0%, #d4af37 52%, #a67812 100%);
+  --gold-gradient-hover: linear-gradient(135deg, #fbe491 0%, #e1bc45 50%, #ba8717 100%);
+  --gold-border: rgba(212, 175, 55, 0.34);
+  --gold-border-strong: rgba(245, 208, 97, 0.62);
+}
+
+html,
+body {
+  font-family: var(--font-sans);
+  background-color: #060605;
+  color: #f8f6f0;
+  overflow-x: hidden;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.sikabima-bg {
+  background-color: #060605;
+  background-image:
+    radial-gradient(ellipse 65% 45% at 100% 0%, rgba(212, 175, 55, 0.11), transparent 62%),
+    radial-gradient(ellipse 55% 40% at 0% 100%, rgba(184, 140, 30, 0.09), transparent 60%);
+}
+
+.gold-btn {
+  background: var(--gold-gradient);
+  color: #0b0905;
+  font-weight: 700;
+  box-shadow: 0 6px 20px -8px rgba(212, 175, 55, 0.55);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), filter 150ms ease;
+}
+
+.gold-btn:hover:not(:disabled) {
+  background: var(--gold-gradient-hover);
+  filter: brightness(1.04);
+}
+
+.gold-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.gold-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.gold-surface {
+  background-color: #11100c;
+  border: 1px solid rgba(212, 175, 55, 0.28);
+}
+
+.gold-surface-strong {
+  background-color: #13110c;
+  border: 1px solid rgba(242, 202, 82, 0.48);
+}
+
+.gold-text-gradient {
+  background: linear-gradient(135deg, #fce89c 0%, #e1ba45 50%, #c1921e 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.gold-progress-fill {
+  background: linear-gradient(90deg, #8f6912 0%, #d4af37 55%, #f5d87d 100%);
+}
+
+/* Official-style Google Sign-In button tuned nicely for dark luxury canvas */
+.gsi-material-button {
+  -webkit-user-select: none;
+  user-select: none;
+  appearance: none;
+  background-color: #ffffff;
+  border: 1px solid #d4af37;
+  border-radius: 10px;
+  color: #1f1f1f;
+  cursor: pointer;
+  font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+  height: 46px;
+  padding: 0 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  transition: background-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+  box-shadow: 0 8px 24px -10px rgba(212, 175, 55, 0.4);
+}
+
+.gsi-material-button:hover:not(:disabled) {
+  background-color: #f8f6f0;
+  box-shadow: 0 10px 28px -8px rgba(245, 208, 97, 0.55);
+}
+
+.gsi-material-button:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+.gsi-material-button:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.gsi-material-button .gsi-material-button-icon {
+  height: 20px;
+  width: 20px;
+  flex-shrink: 0;
+}
+
+/* Subtle gold scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0a0907;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(212, 175, 55, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 175, 55, 0.5);
+}
+
+/* Leaflet dark gold customization */
+.leaflet-container {
+  background-color: #0b0a08 !important;
+  font-family: var(--font-sans) !important;
+}
+
+.leaflet-popup-content-wrapper {
+  background-color: #14120e !important;
+  color: #f8f6f0 !important;
+  border: 1px solid rgba(212, 175, 55, 0.45) !important;
+  border-radius: 10px !important;
+  box-shadow: 0 16px 40px -12px rgba(0, 0, 0, 0.8) !important;
+}
+
+.leaflet-popup-tip {
+  background-color: #14120e !important;
+  border: 1px solid rgba(212, 175, 55, 0.45) !important;
+}
+
+.leaflet-control-zoom a {
+  background-color: #14120e !important;
+  color: #f5d87d !important;
+  border-color: rgba(212, 175, 55, 0.35) !important;
+}
+
+.leaflet-control-zoom a:hover {
+  background-color: #242016 !important;
+}
+
+.leaflet-control-attribution {
+  background-color: rgba(10, 9, 7, 0.78) !important;
+  color: #8f8776 !important;
+  font-size: 10px !important;
+}
+
+.leaflet-control-attribution a {
+  color: #d4af37 !important;
+}
+
+@keyframes scanSweep {
+  0% {
+    transform: translateY(-48px);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.95;
+  }
+  80% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translateY(48px);
+    opacity: 0;
+  }
+}
+
+.animate-scan-sweep {
+  animation: scanSweep 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-scan-sweep {
+    animation: none;
+  }
+}

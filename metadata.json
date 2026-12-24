@@ -1,0 +1,6 @@
+{
+  "name": "SIKABIMA Absensi",
+  "description": "Sistem Absensi, Map Tagging GPS, Fingerprint Biometrik, dan Sinkronisasi Dua Arah Google Sheets untuk PT Sigap Karya Bintang Marunda.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
