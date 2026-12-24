@@ -1,0 +1,454 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // === Reusable Hardened Helpers ===
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email is string;
+    }
+
+    function authEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function emailKey(email) {
+      return email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function authEmailKey() {
+      return emailKey(request.auth.token.email);
+    }
+
+    function isOwnerAdmin() {
+      return isVerified() && authEmail() == 'inay636481@gmail.com';
+    }
+
+    function hasAccessDoc() {
+      return isVerified() && exists(/databases/$(database)/documents/employee_access/$(authEmailKey()));
+    }
+
+    function accessDoc() {
+      return get(/databases/$(database)/documents/employee_access/$(authEmailKey())).data;
+    }
+
+    function isAdmin() {
+      return isOwnerAdmin() || (
+        hasAccessDoc() &&
+        accessDoc().status != 'Nonaktif' &&
+        accessDoc().role == 'admin'
+      );
+    }
+
+    function isActiveEmployee() {
+      return isAdmin() || (
+        hasAccessDoc() &&
+        accessDoc().status != 'Nonaktif'
+      );
+    }
+
+    function isOptString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptNumber(data, field) {
+      return !(field in data) || data[field] == null || data[field] is number;
+    }
+
+    // === Validation Blueprints ===
+    function isValidEmployee(data) {
+      return data.keys().hasAll(['id', 'nik', 'name', 'email', 'role', 'status', 'barcodeActive', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'nik', 'name', 'email', 'phone', 'division', 'position',
+          'role', 'status', 'shift', 'branch', 'barcodeActive', 'barcodeCode',
+          'updatedBy', 'source', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.nik is string && data.nik.size() >= 1 && data.nik.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180 && data.email == data.email.lower()
+        && isOptString(data, 'phone', 40)
+        && isOptString(data, 'division', 80)
+        && isOptString(data, 'position', 80)
+        && data.role in ['admin', 'karyawan']
+        && data.status in ['Aktif', 'Cuti', 'Nonaktif']
+        && isOptString(data, 'shift', 80)
+        && isOptString(data, 'branch', 120)
+        && data.barcodeActive is bool
+        && isOptString(data, 'barcodeCode', 120)
+        && isOptString(data, 'updatedBy', 180)
+        && (!( 'source' in data) || data.source in ['app', 'gsheet'])
+        && data.updatedAt == request.time;
+    }
+
+    function isValidEmployeeAccess(data) {
+      return data.keys().hasAll(['empId', 'email', 'role', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['empId', 'email', 'role', 'status', 'updatedAt'])
+        && isValidId(data.empId)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180 && data.email == data.email.lower()
+        && data.role in ['admin', 'karyawan']
+        && data.status in ['Aktif', 'Cuti', 'Nonaktif']
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'employeeName', 'email', 'date', 'clockIn', 'clockOut',
+          'method', 'status', 'inGeofence', 'barcodeVerified', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'nik', 'employeeName', 'email', 'division', 'date',
+          'clockIn', 'clockOut', 'method', 'status', 'locationLabel',
+          'lat', 'lng', 'distanceMeters', 'inGeofence', 'barcodeVerified',
+          'note', 'source', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && isOptString(data, 'nik', 40)
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180 && data.email == data.email.lower()
+        && isOptString(data, 'division', 80)
+        && data.date is string && data.date.size() == 10
+        && data.clockIn is string && data.clockIn.size() <= 16
+        && data.clockOut is string && data.clockOut.size() <= 16
+        && data.method in ['absen', 'map', 'barcode']
+        && data.status in ['Hadir', 'Terlambat', 'Izin', 'Sakit', 'Alpa']
+        && isOptString(data, 'locationLabel', 160)
+        && isOptNumber(data, 'lat')
+        && isOptNumber(data, 'lng')
+        && isOptNumber(data, 'distanceMeters')
+        && data.inGeofence is bool
+        && data.barcodeVerified is bool
+        && isOptString(data, 'note', 500)
+        && (!( 'source' in data) || data.source in ['app', 'gsheet'])
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidLocation(data) {
+      return data.keys().hasAll(['id', 'name', 'lat', 'lng', 'radiusMeters', 'active', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'branchCode', 'name', 'address', 'lat', 'lng', 'radiusMeters', 'active', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isOptString(data, 'branchCode', 40)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isOptString(data, 'address', 300)
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && data.radiusMeters is number && data.radiusMeters >= 5 && data.radiusMeters <= 50000
+        && data.active is bool
+        && data.updatedAt == request.time;
+    }
+
+    function isValidBarcodeLog(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'employeeName', 'email', 'action', 'status', 'timestamp', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'nik', 'employeeName', 'email', 'action',
+          'scannerLabel', 'barcodeCode', 'status', 'timestamp', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && isOptString(data, 'nik', 40)
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180 && data.email == data.email.lower()
+        && data.action in ['Scan Masuk', 'Scan Pulang', 'Cetak Kartu']
+        && isOptString(data, 'scannerLabel', 200)
+        && isOptString(data, 'barcodeCode', 200)
+        && data.status in ['Terverifikasi', 'Gagal']
+        && data.timestamp is string && data.timestamp.size() <= 64
+        && data.createdAt == request.time;
+    }
+
+    function isValidLeave(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'employeeName', 'email', 'type', 'startDate', 'endDate',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'nik', 'employeeName', 'email', 'division', 'branch',
+          'type', 'startDate', 'endDate', 'startTime', 'endTime', 'totalHours',
+          'swapName', 'swapShift', 'swapVendor', 'reason', 'status', 'approvedBy',
+          'adminNote', 'source', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && isOptString(data, 'nik', 40)
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180 && data.email == data.email.lower()
+        && isOptString(data, 'division', 80)
+        && isOptString(data, 'branch', 120)
+        && data.type in ['Sakit', 'Keperluan Keluarga', 'Tukar Jaga', 'Lembur']
+        && data.startDate is string && data.startDate.size() <= 10
+        && data.endDate is string && data.endDate.size() <= 10
+        && isOptString(data, 'startTime', 16)
+        && isOptString(data, 'endTime', 16)
+        && isOptNumber(data, 'totalHours')
+        && isOptString(data, 'swapName', 120)
+        && isOptString(data, 'swapShift', 80)
+        && isOptString(data, 'swapVendor', 120)
+        && isOptString(data, 'reason', 600)
+        && data.status in ['Menunggu', 'Disetujui', 'Ditolak']
+        && isOptString(data, 'approvedBy', 180)
+        && isOptString(data, 'adminNote', 400)
+        && (!( 'source' in data) || data.source in ['app', 'gsheet'])
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidShift(data) {
+      return data.keys().hasAll(['id', 'name', 'clockIn', 'clockOut', 'lateToleranceMinutes', 'active', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'code', 'name', 'branch', 'clockIn', 'clockOut',
+          'lateToleranceMinutes', 'active', 'note', 'source', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isOptString(data, 'code', 40)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isOptString(data, 'branch', 120)
+        && data.clockIn is string && data.clockIn.size() <= 16
+        && data.clockOut is string && data.clockOut.size() <= 16
+        && data.lateToleranceMinutes is number && data.lateToleranceMinutes >= 0 && data.lateToleranceMinutes <= 240
+        && data.active is bool
+        && isOptString(data, 'note', 400)
+        && (!( 'source' in data) || data.source in ['app', 'gsheet'])
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPayslip(data) {
+      return data.keys().hasAll(['id', 'period', 'employeeName', 'email', 'status', 'netSalary', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'period', 'paymentDate', 'nik', 'employeeName', 'email',
+          'division', 'position', 'branch',
+          'basicSalary', 'allowance', 'transportMeal', 'overtimePay', 'bonus', 'totalEarnings',
+          'bpjsHealth', 'bpjsEmployment', 'taxPph21', 'otherDeduction', 'totalDeductions', 'netSalary',
+          'status', 'note', 'createdBy', 'source', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.period is string && data.period.size() <= 7
+        && isOptString(data, 'paymentDate', 10)
+        && isOptString(data, 'nik', 40)
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180 && data.email == data.email.lower()
+        && isOptString(data, 'division', 80)
+        && isOptString(data, 'position', 80)
+        && isOptString(data, 'branch', 120)
+        && isOptNumber(data, 'basicSalary')
+        && isOptNumber(data, 'allowance')
+        && isOptNumber(data, 'transportMeal')
+        && isOptNumber(data, 'overtimePay')
+        && isOptNumber(data, 'bonus')
+        && isOptNumber(data, 'totalEarnings')
+        && isOptNumber(data, 'bpjsHealth')
+        && isOptNumber(data, 'bpjsEmployment')
+        && isOptNumber(data, 'taxPph21')
+        && isOptNumber(data, 'otherDeduction')
+        && isOptNumber(data, 'totalDeductions')
+        && data.netSalary is number
+        && data.status in ['Draft', 'Terkirim']
+        && isOptString(data, 'note', 500)
+        && isOptString(data, 'createdBy', 180)
+        && (!( 'source' in data) || data.source in ['app', 'gsheet'])
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['companyName', 'shiftStart', 'shiftEnd', 'lateToleranceMinutes', 'defaultRadiusMeters', 'updatedAt'])
+        && data.keys().hasOnly([
+          'companyName', 'appSubtitle', 'shiftStart', 'shiftEnd',
+          'lateToleranceMinutes', 'defaultRadiusMeters', 'maxAdmins', 'maxEmployees',
+          'adminEmails', 'updatedAt'
+        ])
+        && data.companyName is string && data.companyName.size() <= 160
+        && isOptString(data, 'appSubtitle', 160)
+        && data.shiftStart is string && data.shiftStart.size() <= 16
+        && data.shiftEnd is string && data.shiftEnd.size() <= 16
+        && data.lateToleranceMinutes is number && data.lateToleranceMinutes >= 0 && data.lateToleranceMinutes <= 240
+        && data.defaultRadiusMeters is number && data.defaultRadiusMeters >= 5 && data.defaultRadiusMeters <= 50000
+        && isOptNumber(data, 'maxAdmins')
+        && isOptNumber(data, 'maxEmployees')
+        && (!( 'adminEmails' in data) || (
+          data.adminEmails is list &&
+          data.adminEmails.size() <= 10 &&
+          (data.adminEmails.size() == 0 || data.adminEmails[0] is string)
+        ))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSheetLink(data) {
+      return data.keys().hasAll(['spreadsheetId', 'title', 'url', 'updatedAt'])
+        && data.keys().hasOnly(['spreadsheetId', 'title', 'url', 'updatedBy', 'updatedAt'])
+        && data.spreadsheetId is string && data.spreadsheetId.size() >= 1 && data.spreadsheetId.size() <= 128
+        && data.title is string && data.title.size() <= 200
+        && data.url is string && data.url.size() <= 400
+        && isOptString(data, 'updatedBy', 180)
+        && data.updatedAt == request.time;
+    }
+
+    // === Startup Connectivity Check Doc ===
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // === RBAC Access Lookup (PII-isolated per user email key) ===
+    match /employee_access/{ek} {
+      allow get: if isVerified() && isValidId(ek) && (ek == authEmailKey() || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(ek) && isValidEmployeeAccess(incoming());
+      allow delete: if isAdmin() && isValidId(ek);
+    }
+
+    // === Employees ===
+    match /employees/{empId} {
+      allow get: if isVerified() && isValidId(empId) && (isAdmin() || (isActiveEmployee() && existing().email == authEmail()));
+      allow list: if isVerified() && (isAdmin() || (isActiveEmployee() && existing().email == authEmail()));
+      allow create: if isAdmin() && isValidId(empId) && isValidEmployee(incoming());
+      allow update: if isAdmin() && isValidId(empId) && isValidEmployee(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(empId);
+    }
+
+    // === Attendance ===
+    match /attendance/{recordId} {
+      allow get: if isVerified() && isValidId(recordId) && (isAdmin() || (isActiveEmployee() && existing().email == authEmail()));
+      allow list: if isVerified() && (isAdmin() || (isActiveEmployee() && existing().email == authEmail()));
+      allow create: if isVerified() && isValidId(recordId) && isValidAttendance(incoming())
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() || (
+            isActiveEmployee()
+            && incoming().ownerUid == request.auth.uid
+            && incoming().email == authEmail()
+          )
+        );
+      allow update: if isVerified() && isValidId(recordId) && isValidAttendance(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && (
+          isAdmin() || (
+            isActiveEmployee()
+            && existing().email == authEmail()
+            && incoming().email == authEmail()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['clockOut', 'note', 'updatedAt', 'source'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(recordId);
+    }
+
+    // === Office Branches / Geo-Tags ===
+    match /locations/{locationId} {
+      allow get: if isValidId(locationId) && isActiveEmployee();
+      allow list: if isActiveEmployee();
+      allow create: if isAdmin() && isValidId(locationId) && isValidLocation(incoming());
+      allow update: if isAdmin() && isValidId(locationId) && isValidLocation(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(locationId);
+    }
+
+    // === Barcode Logs ===
+    match /barcode_logs/{logId} {
+      allow get: if isVerified() && isValidId(logId) && (isAdmin() || (isActiveEmployee() && existing().email == authEmail()));
+      allow list: if isVerified() && (isAdmin() || (isActiveEmployee() && existing().email == authEmail()));
+      allow create: if isVerified() && isValidId(logId) && isValidBarcodeLog(incoming())
+        && (
+          isAdmin() || (
+            isActiveEmployee()
+            && incoming().ownerUid == request.auth.uid
+            && incoming().email == authEmail()
+          )
+        );
+      allow update: if isAdmin() && isValidId(logId) && isValidBarcodeLog(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(logId);
+    }
+
+    // === Leave Requests ===
+    match /leaves/{leaveId} {
+      allow get: if isVerified() && isValidId(leaveId) && (isAdmin() || (isActiveEmployee() && existing().email == authEmail()));
+      allow list: if isVerified() && (isAdmin() || (isActiveEmployee() && existing().email == authEmail()));
+      allow create: if isVerified() && isValidId(leaveId) && isValidLeave(incoming())
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() || (
+            isActiveEmployee()
+            && incoming().ownerUid == request.auth.uid
+            && incoming().email == authEmail()
+            && incoming().status == 'Menunggu'
+            && (!('approvedBy' in incoming()) || incoming().approvedBy == '')
+            && (!('adminNote' in incoming()) || incoming().adminNote == '')
+          )
+        );
+      allow update: if isVerified() && isValidId(leaveId) && isValidLeave(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && (
+          isAdmin() || (
+            isActiveEmployee()
+            && existing().email == authEmail()
+            && existing().status == 'Menunggu'
+            && incoming().status == 'Menunggu'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['reason', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(leaveId);
+    }
+
+    // === Shift Schedules ===
+    match /shifts/{shiftId} {
+      allow get: if isValidId(shiftId) && isActiveEmployee();
+      allow list: if isActiveEmployee();
+      allow create: if isAdmin() && isValidId(shiftId) && isValidShift(incoming());
+      allow update: if isAdmin() && isValidId(shiftId) && isValidShift(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(shiftId);
+    }
+
+    // === Payslips ===
+    match /payslips/{payslipId} {
+      allow get: if isVerified() && isValidId(payslipId)
+        && (isAdmin() || (isActiveEmployee() && existing().email == authEmail() && existing().status == 'Terkirim'));
+      allow list: if isVerified()
+        && (isAdmin() || (isActiveEmployee() && existing().email == authEmail() && existing().status == 'Terkirim'));
+      allow create: if isAdmin() && isValidId(payslipId) && isValidPayslip(incoming()) && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(payslipId) && isValidPayslip(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(payslipId);
+    }
+
+    // === Office Settings ===
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isActiveEmployee();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(settingId) && isValidSettings(incoming());
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    // === Shared Google Sheets Link Metadata (Admin Only) ===
+    match /sheet_links/{linkId} {
+      allow get: if isValidId(linkId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(linkId) && isValidSheetLink(incoming());
+      allow delete: if isAdmin() && isValidId(linkId);
+    }
+  }
+}

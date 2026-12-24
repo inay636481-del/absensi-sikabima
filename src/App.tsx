@@ -64,6 +64,31 @@ import {
   SheetsApiError,
   updateAttendanceRowInSheet,
 } from './lib/sheets';
+import {
+  clearAllLocationsInFirestore,
+  createAttendanceInFirestore,
+  createLeaveInFirestore,
+  deleteAttendanceFromFirestore,
+  deleteEmployeeFromFirestore,
+  deleteLeaveFromFirestore,
+  deleteLocationFromFirestore,
+  deletePayslipFromFirestore,
+  deleteSheetLinkFromFirestore,
+  deleteShiftFromFirestore,
+  fetchOwnAccess,
+  importSnapshotToFirestore,
+  saveAttendanceAdminInFirestore,
+  saveBarcodeLogToFirestore,
+  saveEmployeeToFirestore,
+  saveLocationToFirestore,
+  savePayslipToFirestore,
+  saveSettingsToFirestore,
+  saveSheetLinkToFirestore,
+  saveShiftToFirestore,
+  subscribeSikabimaData,
+  updateAttendanceClockOutInFirestore,
+  updateLeaveInFirestore,
+} from './lib/firestoreSync';
 import { SikabimaLogo } from './components/SikabimaLogo';
 import { SignedOutScreen } from './components/SignedOutScreen';
 import { ConfirmModal } from './components/ConfirmModal';
@@ -108,6 +133,20 @@ const SettingsView = lazy(() =>
 const SHEET_ID_STORAGE_KEY = 'sikabima_connected_sheet_id';
 const PRIMARY_OWNER_EMAIL = 'inay636481@gmail.com';
 
+function syncSheetParamInUrl(sheetId: string | null) {
+  try {
+    const url = new URL(window.location.href);
+    if (sheetId) {
+      url.searchParams.set('sheet', sheetId);
+    } else {
+      url.searchParams.delete('sheet');
+    }
+    window.history.replaceState(null, '', url.toString());
+  } catch {
+    // ignore history errors inside restricted iframes
+  }
+}
+
 const ADMIN_NAV_ITEMS: { id: NavSection; label: string; icon: typeof Home }[] = [
   { id: 'beranda', label: 'Beranda', icon: Home },
   { id: 'absen', label: 'Absen In / Out', icon: Clock },
@@ -145,6 +184,8 @@ export default function App() {
   const [token, setToken] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [firestoreAccessRole, setFirestoreAccessRole] = useState<UserRole | null>(null);
+  const [firestoreReady, setFirestoreReady] = useState(false);
 
   // Navigation & UI state
   const [activeNav, setActiveNav] = useState<NavSection>('beranda');
@@ -248,16 +289,17 @@ export default function App() {
     [showToast]
   );
 
-  // Determine real role (bootstrapped owner email + settings.adminEmails + employee.role === 'admin')
+  // Determine real role (Firestore RBAC + bootstrapped owner email)
   const userEmail = (user?.email || '').trim().toLowerCase();
   const realRole: UserRole = useMemo(() => {
     if (!userEmail) return 'karyawan';
     if (userEmail === PRIMARY_OWNER_EMAIL.toLowerCase()) return 'admin';
+    if (firestoreAccessRole === 'admin') return 'admin';
     if (settings.adminEmails.map((e) => e.toLowerCase()).includes(userEmail)) return 'admin';
     const empMatch = employees.find((e) => e.email.toLowerCase() === userEmail);
     if (empMatch?.role === 'admin') return 'admin';
     return 'karyawan';
-  }, [userEmail, settings.adminEmails, employees]);
+  }, [userEmail, firestoreAccessRole, settings.adminEmails, employees]);
 
   const effectiveRole: UserRole =
     realRole === 'admin' && previewAsKaryawan ? 'karyawan' : realRole;
@@ -334,45 +376,67 @@ export default function App() {
       return {
         allowed: false,
         role: 'karyawan',
-        reason: `Akses ditolak: email ${email} belum diinput oleh Admin. Karyawan baru wajib didaftarkan Admin terlebih dahulu di Data Karyawan (tab Karyawan Google Sheets) menggunakan email Google masing-masing.`,
+        reason: `Akses ditolak: email ${email} belum diinput oleh Admin. Karyawan baru wajib didaftarkan Admin terlebih dahulu di menu Data Karyawan menggunakan email Google masing-masing.`,
       };
     },
     []
   );
 
-  // Init Firebase Auth listener
+  // Init Firebase Auth listener (Firestore real-time works even after page refresh without re-login!)
   useEffect(() => {
     const unsubscribe = initAuth(
-      (signedInUser, accessToken) => {
+      async (signedInUser, accessToken) => {
         if (isHandlingLoginRef.current) return;
         const signedEmail = (signedInUser.email || '').trim().toLowerCase();
-        const isOwnerOrKnown =
-          signedEmail === PRIMARY_OWNER_EMAIL.toLowerCase() ||
-          settings.adminEmails.map((e) => e.toLowerCase()).includes(signedEmail) ||
-          employees.some(
-            (e) => e.email.toLowerCase() === signedEmail && e.status !== 'Nonaktif'
-          );
-
-        if (!isOwnerOrKnown) {
-          // Force fresh Google Sign-In so we can verify email against Google Sheets Karyawan tab
-          logout().finally(() => {
+        try {
+          const access = await fetchOwnAccess(signedEmail);
+          if (!access.exists || access.status === 'Nonaktif') {
+            await logout();
             setUser(null);
             setToken(null);
+            setFirestoreAccessRole(null);
+            setFirestoreReady(false);
             setNeedsAuth(true);
             setIsCheckingAuth(false);
-          });
-          return;
+            setAuthNotice(
+              access.exists
+                ? `Akun ${signedEmail} sedang Nonaktif. Hubungi Admin SIKABIMA.`
+                : `Akses ditolak: email ${signedEmail} belum terdaftar oleh Admin di Data Karyawan.`
+            );
+            return;
+          }
+          setUser(signedInUser);
+          if (accessToken) setToken(accessToken);
+          setFirestoreAccessRole(access.role);
+          setFirestoreReady(true);
+          setNeedsAuth(false);
+          if (access.role === 'karyawan') {
+            setPreviewAsKaryawan(false);
+            setSelectedPortal('karyawan');
+            setActiveNav((prev) =>
+              prev === 'absen' || prev === 'cuti' || prev === 'slip' ? prev : 'absen'
+            );
+          }
+        } catch (err) {
+          console.error('Access check failed:', err);
+          setUser(null);
+          setToken(null);
+          setFirestoreAccessRole(null);
+          setFirestoreReady(false);
+          setNeedsAuth(true);
+          setAuthNotice(
+            'Gagal memverifikasi akses akun di Firestore. Pastikan koneksi internet aktif lalu coba masuk kembali.'
+          );
+        } finally {
+          setIsCheckingAuth(false);
         }
-
-        setUser(signedInUser);
-        setToken(accessToken);
-        setNeedsAuth(false);
-        setIsCheckingAuth(false);
       },
       () => {
         if (isHandlingLoginRef.current) return;
         setUser(null);
         setToken(null);
+        setFirestoreAccessRole(null);
+        setFirestoreReady(false);
         setNeedsAuth(true);
         setIsCheckingAuth(false);
       }
@@ -381,6 +445,45 @@ export default function App() {
     // Run once on mount to attach auth listener
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Live Real-Time Firestore Subscriptions (instant cross-device sync!)
+  useEffect(() => {
+    if (!firestoreReady || !user || needsAuth || !firestoreAccessRole) return;
+    const signedEmail = (user.email || '').trim().toLowerCase();
+    if (!signedEmail) return;
+    const unsub = subscribeSikabimaData({
+      role: firestoreAccessRole,
+      userEmail: signedEmail,
+      onEmployees: setEmployees,
+      onAttendance: setAttendance,
+      onLocations: setMapLocations,
+      onBarcodeLogs: setBarcodeLogs,
+      onLeaves: setLeaves,
+      onShifts: (items) => {
+        if (items.length > 0) setShifts(items);
+      },
+      onPayslips: setPayslips,
+      onSettings: setSettings,
+      onSheetLink: (link) => {
+        if (link && link.spreadsheetId) {
+          window.localStorage.setItem(SHEET_ID_STORAGE_KEY, link.spreadsheetId);
+          setSheetConnection((prev) => ({
+            spreadsheetId: link.spreadsheetId,
+            title: link.title || prev?.title || 'SIKABIMA Spreadsheet',
+            url: link.url || prev?.url || `https://docs.google.com/spreadsheets/d/${link.spreadsheetId}/edit`,
+            tabs: prev?.tabs || [],
+            lastSyncedAt: prev?.lastSyncedAt || link.updatedAt,
+            lastSyncDirection: prev?.lastSyncDirection || null,
+            autoSyncEnabled: prev?.autoSyncEnabled ?? false,
+          }));
+        }
+      },
+      onError: (err, source) => {
+        console.error(`Firestore listener error (${source}):`, err);
+      },
+    });
+    return unsub;
+  }, [firestoreReady, user, needsAuth, firestoreAccessRole]);
 
   // Reconnect saved Sheet ID after sign-in (non-secret ID only)
   const reconnectSavedSheet = useCallback(
@@ -417,6 +520,7 @@ export default function App() {
           lastSyncDirection: 'pull',
           autoSyncEnabled: true,
         });
+        syncSheetParamInUrl(savedId);
         addSyncLog(
           'pull',
           `Terhubung ulang & menarik data dari "${meta.title}"`,
@@ -437,65 +541,7 @@ export default function App() {
     [addSyncLog, handleApiError, showToast]
   );
 
-  // Fast Auto-Pull every 15s + instant pull on tab resume/focus/online, guarded against overwriting local edits
-  useEffect(() => {
-    if (!sheetConnection?.autoSyncEnabled || !token || needsAuth) return;
-
-    const runAutoPull = async () => {
-      if (document.visibilityState !== 'visible') return;
-      if (isAutoPullingRef.current || isWritingRef.current || isSyncing) return;
-      if (Date.now() - lastLocalWriteAtRef.current < 5000) return;
-      const activeToken = getAccessToken();
-      if (!activeToken) return;
-      isAutoPullingRef.current = true;
-      const startedAt = Date.now();
-      try {
-        const pulled = await pullAllDataFromSheet(
-          activeToken,
-          sheetConnection.spreadsheetId,
-          settings,
-          { skipEnsureTabs: true }
-        );
-        // Abort applying stale pull if a local write started while fetching
-        if (isWritingRef.current || lastLocalWriteAtRef.current >= startedAt) return;
-        setEmployees(pulled.employees);
-        setAttendance(pulled.attendance);
-        setMapLocations(pulled.mapLocations);
-        setBarcodeLogs(pulled.barcodeLogs);
-        setLeaves(pulled.leaves);
-        if (pulled.shifts.length > 0) setShifts(pulled.shifts);
-        setPayslips(pulled.payslips);
-        setSettings(pulled.settings);
-        setSheetConnection((prev) =>
-          prev
-            ? { ...prev, lastSyncedAt: new Date().toISOString(), lastSyncDirection: 'pull' }
-            : null
-        );
-      } catch (err) {
-        if (err instanceof SheetsApiError && err.status === 401) {
-          handleApiError(err, 'Sesi berakhir');
-        }
-      } finally {
-        isAutoPullingRef.current = false;
-      }
-    };
-
-    const id = window.setInterval(runAutoPull, 15000);
-    const onResume = () => {
-      if (document.visibilityState === 'visible') {
-        void runAutoPull();
-      }
-    };
-    window.addEventListener('visibilitychange', onResume);
-    window.addEventListener('focus', onResume);
-    window.addEventListener('online', onResume);
-    return () => {
-      window.clearInterval(id);
-      window.removeEventListener('visibilitychange', onResume);
-      window.removeEventListener('focus', onResume);
-      window.removeEventListener('online', onResume);
-    };
-  }, [sheetConnection?.autoSyncEnabled, sheetConnection?.spreadsheetId, token, needsAuth, isSyncing, settings, handleApiError]);
+  // Real-time sync is handled instantaneously by Firestore onSnapshot listeners above.
 
   const handleLogin = async () => {
     setIsLoggingIn(true);
@@ -505,18 +551,15 @@ export default function App() {
       const result = await googleSignIn();
       if (result) {
         const signedEmail = (result.user.email || '').trim().toLowerCase();
-        const pulled = await reconnectSavedSheet(
-          result.accessToken,
-          signedEmail || PRIMARY_OWNER_EMAIL
-        );
-        const checkAdminEmails = pulled ? pulled.settings.adminEmails : settings.adminEmails;
-        const checkEmployees = pulled ? pulled.employees : employees;
+        // Primary access verification directly against real-time Firestore RBAC
+        const fsAccess = await fetchOwnAccess(signedEmail);
 
-        const access = evaluateLoginAccess(signedEmail, checkAdminEmails, checkEmployees);
-        if (!access.allowed) {
+        if (!fsAccess.exists || fsAccess.status === 'Nonaktif') {
           await logout();
           setUser(null);
           setToken(null);
+          setFirestoreAccessRole(null);
+          setFirestoreReady(false);
           setNeedsAuth(true);
           setPreviewAsKaryawan(false);
           setEmployees([]);
@@ -526,32 +569,21 @@ export default function App() {
           setLeaves([]);
           setPayslips([]);
           setSheetConnection(null);
-          const hasSavedSheet = Boolean(
-            window.localStorage.getItem(SHEET_ID_STORAGE_KEY) ||
-              new URLSearchParams(window.location.search).get('sheet')
+          setAuthNotice(
+            fsAccess.exists
+              ? `Akun ${signedEmail} sedang Nonaktif. Hubungi Admin SIKABIMA.`
+              : `Akses ditolak: email ${signedEmail} belum didaftarkan oleh Admin di menu Data Karyawan.`
           );
-          if (!pulled && !hasSavedSheet && signedEmail !== PRIMARY_OWNER_EMAIL.toLowerCase()) {
-            setAuthNotice(
-              `Akses ditolak: perangkat ini belum terhubung ke Google Sheets perusahaan untuk memverifikasi email ${signedEmail}. Minta Admin membagikan tautan aplikasi lengkap dengan parameter ?sheet=ID_SPREADSHEET.`
-            );
-          } else if (!pulled && hasSavedSheet && signedEmail !== PRIMARY_OWNER_EMAIL.toLowerCase()) {
-            setAuthNotice(
-              `Gagal memverifikasi email ${signedEmail} pada Google Sheets perusahaan. Pastikan Admin telah membagikan akses spreadsheet ke email Google Anda.`
-            );
-          } else {
-            setAuthNotice(
-              access.reason ||
-                'Akses ditolak: email belum terdaftar oleh Admin di Data Karyawan.'
-            );
-          }
           return;
         }
 
         setUser(result.user);
-        setToken(result.accessToken);
+        setToken(result.accessToken || null);
+        setFirestoreAccessRole(fsAccess.role);
+        setFirestoreReady(true);
         setNeedsAuth(false);
 
-        if (access.role === 'karyawan') {
+        if (fsAccess.role === 'karyawan') {
           setPreviewAsKaryawan(false);
           setSelectedPortal('karyawan');
           setActiveNav('absen');
@@ -565,6 +597,7 @@ export default function App() {
           setPreviewAsKaryawan(false);
           setActiveNav('beranda');
         }
+        showToast('ok', `Terhubung real-time ke Firebase Firestore sebagai ${signedEmail}.`);
       }
     } catch (err) {
       console.error('Login failed:', err);
@@ -607,10 +640,19 @@ export default function App() {
     await logout();
     setUser(null);
     setToken(null);
+    setFirestoreAccessRole(null);
+    setFirestoreReady(false);
     setNeedsAuth(true);
     setPreviewAsKaryawan(false);
     setSelectedPortal('admin');
     setProfileMenuOpen(false);
+    setEmployees([]);
+    setAttendance([]);
+    setMapLocations([]);
+    setBarcodeLogs([]);
+    setLeaves([]);
+    setPayslips([]);
+    setSheetConnection(null);
   };
 
   const handleSelectPortalLogin = (portal: UserRole) => {
@@ -696,9 +738,16 @@ export default function App() {
           try {
             const conn = await createSikabimaSpreadsheet(activeToken, title, currentSnapshot());
             window.localStorage.setItem(SHEET_ID_STORAGE_KEY, conn.spreadsheetId);
+            syncSheetParamInUrl(conn.spreadsheetId);
             setSheetConnection(conn);
+            await saveSheetLinkToFirestore({
+              spreadsheetId: conn.spreadsheetId,
+              title: conn.title,
+              url: conn.url,
+              updatedBy: userEmail,
+            }).catch((err) => console.error('Save sheet link failed:', err));
             addSyncLog('create', `Membuat spreadsheet baru "${conn.title}"`, 8);
-            showToast('ok', `Spreadsheet "${conn.title}" berhasil dibuat dan terhubung.`);
+            showToast('ok', `Spreadsheet "${conn.title}" berhasil dibuat & disimpan sebagai backup.`);
           } catch (err) {
             handleApiError(err, 'Gagal membuat Google Spreadsheet.');
           } finally {
@@ -731,14 +780,16 @@ export default function App() {
       const meta = await getSpreadsheetMeta(activeToken, id);
       const pulled = await pullAllDataFromSheet(activeToken, id, settings);
       window.localStorage.setItem(SHEET_ID_STORAGE_KEY, id);
-      setEmployees(pulled.employees);
-      setAttendance(pulled.attendance);
-      setMapLocations(pulled.mapLocations);
-      setBarcodeLogs(pulled.barcodeLogs);
-      setLeaves(pulled.leaves);
-      if (pulled.shifts.length > 0) setShifts(pulled.shifts);
-      setPayslips(pulled.payslips);
-      setSettings(pulled.settings);
+      syncSheetParamInUrl(id);
+      if (user?.uid) {
+        await importSnapshotToFirestore(pulled, user.uid);
+        await saveSheetLinkToFirestore({
+          spreadsheetId: id,
+          title: meta.title,
+          url: meta.url,
+          updatedBy: userEmail,
+        });
+      }
       setPendingDiff(null);
       setSheetConnection({
         spreadsheetId: id,
@@ -747,14 +798,14 @@ export default function App() {
         tabs: meta.tabs,
         lastSyncedAt: new Date().toISOString(),
         lastSyncDirection: 'pull',
-        autoSyncEnabled: true,
+        autoSyncEnabled: false,
       });
       addSyncLog(
         'pull',
-        `Terhubung & tarik data dari "${meta.title}"`,
+        `Impor data dari "${meta.title}" ke Firestore real-time`,
         pulled.employees.length + pulled.attendance.length
       );
-      showToast('ok', `Berhasil terhubung ke "${meta.title}".`);
+      showToast('ok', `Terhubung ke "${meta.title}" & data berhasil diimpor ke Firestore real-time.`);
     } catch (err) {
       handleApiError(err, 'Tidak dapat mengakses spreadsheet tersebut. Pastikan izin akun sesuai.');
     } finally {
@@ -774,11 +825,13 @@ export default function App() {
       confirmLabel: 'Putuskan Koneksi',
       destructive: true,
       onConfirm: () =>
-        runConfirmed(() => {
+        runConfirmed(async () => {
           window.localStorage.removeItem(SHEET_ID_STORAGE_KEY);
+          syncSheetParamInUrl(null);
+          await deleteSheetLinkFromFirestore().catch(() => {});
           setSheetConnection(null);
           setPendingDiff(null);
-          showToast('info', 'Koneksi Google Sheets diputuskan.');
+          showToast('info', 'Tautan backup Google Sheets diputuskan. Data Firestore tetap aman.');
         }),
     });
   };
@@ -800,14 +853,9 @@ export default function App() {
               settings
             );
             const meta = await getSpreadsheetMeta(activeToken, sheetConnection.spreadsheetId);
-            setEmployees(pulled.employees);
-            setAttendance(pulled.attendance);
-            setMapLocations(pulled.mapLocations);
-            setBarcodeLogs(pulled.barcodeLogs);
-            setLeaves(pulled.leaves);
-            if (pulled.shifts.length > 0) setShifts(pulled.shifts);
-            setPayslips(pulled.payslips);
-            setSettings(pulled.settings);
+            if (user?.uid) {
+              await importSnapshotToFirestore(pulled, user.uid);
+            }
             setPendingDiff(null);
             setSheetConnection((prev) =>
               prev
@@ -822,10 +870,10 @@ export default function App() {
             );
             addSyncLog(
               'pull',
-              `Menarik perubahan terbaru dari "${meta.title}"`,
+              `Menarik perubahan dari "${meta.title}" ke Firestore`,
               pulled.employees.length + pulled.attendance.length
             );
-            showToast('ok', 'Data terbaru dari Google Sheets berhasil dimuat.');
+            showToast('ok', 'Data terbaru dari Google Sheets berhasil diimpor ke Firestore.');
           } catch (err) {
             handleApiError(err, 'Gagal menarik data dari Google Sheets.');
           } finally {
@@ -835,54 +883,10 @@ export default function App() {
     });
   };
 
-  // Global one-click Refresh button to reload ALL data from Google Sheets (or refresh view)
+  // Global Refresh button (Firestore is already live real-time!)
   const handleGlobalRefresh = async () => {
-    const activeToken = getAccessToken();
-    if (sheetConnection && activeToken) {
-      setIsSyncing(true);
-      try {
-        const pulled = await pullAllDataFromSheet(
-          activeToken,
-          sheetConnection.spreadsheetId,
-          settings
-        );
-        const meta = await getSpreadsheetMeta(activeToken, sheetConnection.spreadsheetId);
-        setEmployees(pulled.employees);
-        setAttendance(pulled.attendance);
-        setMapLocations(pulled.mapLocations);
-        setBarcodeLogs(pulled.barcodeLogs);
-        setLeaves(pulled.leaves);
-        if (pulled.shifts.length > 0) setShifts(pulled.shifts);
-        setPayslips(pulled.payslips);
-        setSettings(pulled.settings);
-        setPendingDiff(null);
-        setRefreshTick((v) => v + 1);
-        setSheetConnection((prev) =>
-          prev
-            ? {
-                ...prev,
-                title: meta.title,
-                tabs: meta.tabs,
-                lastSyncedAt: new Date().toISOString(),
-                lastSyncDirection: 'pull',
-              }
-            : null
-        );
-        addSyncLog(
-          'pull',
-          `Refresh semua data dari "${meta.title}"`,
-          pulled.employees.length + pulled.attendance.length + pulled.payslips.length
-        );
-        showToast('ok', 'Semua data berhasil dimuat ulang dari Google Sheets.');
-      } catch (err) {
-        handleApiError(err, 'Gagal memuat ulang data dari Google Sheets.');
-      } finally {
-        setIsSyncing(false);
-      }
-      return;
-    }
     setRefreshTick((v) => v + 1);
-    showToast('info', 'Tampilan data dimuat ulang. Hubungkan Google Sheets untuk menarik data terbaru.');
+    showToast('ok', 'Tampilan diperbarui — data tersinkron real-time melalui Firebase Firestore.');
   };
 
   const handlePushToSheet = () => {
@@ -964,14 +968,9 @@ export default function App() {
               sheetConnection.spreadsheetId,
               merged
             );
-            setEmployees(merged.employees);
-            setAttendance(merged.attendance);
-            setMapLocations(merged.mapLocations);
-            setBarcodeLogs(merged.barcodeLogs);
-            setLeaves(merged.leaves);
-            setShifts(merged.shifts);
-            setPayslips(merged.payslips);
-            setSettings(merged.settings);
+            if (user?.uid) {
+              await importSnapshotToFirestore(merged, user.uid);
+            }
             setPendingDiff(null);
             setSheetConnection((prev) =>
               prev
@@ -987,7 +986,7 @@ export default function App() {
               `Sinkron 2 arah selesai dengan "${sheetConnection.title}"`,
               totalRows
             );
-            showToast('ok', 'Sinkronisasi 2 arah berhasil! App dan Google Sheets kini sama.');
+            showToast('ok', 'Sinkronisasi 2 arah berhasil! Firestore dan Google Sheets kini sama.');
           } catch (err) {
             handleApiError(err, 'Gagal menjalankan sinkronisasi 2 arah.');
           } finally {
@@ -1059,42 +1058,22 @@ export default function App() {
       source: 'app',
     };
 
-    setAttendance((prev) => [record, ...prev]);
-
-    const activeToken = getAccessToken();
-    if (!sheetConnection) {
-      showToast(
-        'err',
-        `Absen masuk ${record.employeeName} hanya tersimpan lokal — belum terhubung ke Google Sheets. Hubungkan spreadsheet di menu Google Sheets.`
-      );
+    if (!user?.uid) {
+      showToast('err', 'Sesi login belum siap. Silakan coba lagi.');
       return;
     }
-    if (!activeToken) {
-      showToast(
-        'err',
-        'Sesi Google berakhir. Absen masuk belum masuk ke Google Sheets — silakan keluar lalu masuk Google lagi.'
-      );
-      return;
-    }
-    isWritingRef.current = true;
-    lastLocalWriteAtRef.current = Date.now();
     try {
-      await appendAttendanceRowToSheet(activeToken, sheetConnection.spreadsheetId, record);
-      lastLocalWriteAtRef.current = Date.now();
-      setSheetConnection((prev) =>
-        prev
-          ? { ...prev, lastSyncedAt: new Date().toISOString(), lastSyncDirection: 'push' }
-          : null
-      );
-      addSyncLog('push', `Absen masuk ${record.employeeName} ditambahkan ke GSheet`, 1);
-      showToast(
-        'ok',
-        `Absen masuk ${record.employeeName} berhasil (${status}) & tersimpan di Google Sheets.`
-      );
+      await createAttendanceInFirestore(record, user.uid);
+      showToast('ok', `Absen masuk ${record.employeeName} berhasil (${status}) — sinkron real-time!`);
+      const activeToken = getAccessToken();
+      if (sheetConnection && activeToken) {
+        appendAttendanceRowToSheet(activeToken, sheetConnection.spreadsheetId, record).catch(
+          (err) => console.error('Backup absen ke GSheet gagal:', err)
+        );
+      }
     } catch (err) {
-      handleApiError(err, 'Absen tersimpan lokal, tetapi gagal mengirim ke Google Sheets.');
-    } finally {
-      isWritingRef.current = false;
+      console.error('Clock-in Firestore error:', err);
+      showToast('err', 'Gagal menyimpan absen masuk ke Firestore. Periksa koneksi internet.');
     }
   };
 
@@ -1118,45 +1097,28 @@ export default function App() {
       source: 'app',
     };
     const updatedList = attendance.map((r) => (r.id === recordId ? updatedRecord : r));
-    setAttendance(updatedList);
-
-    const activeToken = getAccessToken();
-    if (!sheetConnection) {
-      showToast(
-        'err',
-        `Absen pulang ${clockOut} WIB hanya tersimpan lokal — belum terhubung ke Google Sheets. Hubungkan spreadsheet di menu Google Sheets.`
-      );
-      return;
-    }
-    if (!activeToken) {
-      showToast(
-        'err',
-        'Sesi Google berakhir. Absen pulang belum masuk ke Google Sheets — silakan keluar lalu masuk Google lagi.'
-      );
-      return;
-    }
-    isWritingRef.current = true;
-    lastLocalWriteAtRef.current = Date.now();
     try {
-      await updateAttendanceRowInSheet(activeToken, sheetConnection.spreadsheetId, updatedRecord);
-      lastLocalWriteAtRef.current = Date.now();
-      setSheetConnection((prev) =>
-        prev
-          ? { ...prev, lastSyncedAt: new Date().toISOString(), lastSyncDirection: 'push' }
-          : null
-      );
-      addSyncLog('push', `Jam pulang ${updatedRecord.employeeName} diperbarui di GSheet`, 1);
-      showToast('ok', `Absen pulang tercatat pukul ${clockOut} WIB & tersimpan di Google Sheets.`);
+      await updateAttendanceClockOutInFirestore(recordId, clockOut, updatedRecord.note);
+      showToast('ok', `Absen pulang ${clockOut} WIB tersimpan — sinkron real-time!`);
+      const activeToken = getAccessToken();
+      if (sheetConnection && activeToken) {
+        updateAttendanceRowInSheet(activeToken, sheetConnection.spreadsheetId, updatedRecord).catch(
+          (err) => console.error('Backup jam pulang ke GSheet gagal:', err)
+        );
+      }
     } catch (err) {
-      handleApiError(err, 'Absen pulang tersimpan lokal, tetapi gagal sinkron ke Google Sheets.');
-    } finally {
-      isWritingRef.current = false;
+      console.error('Clock-out Firestore error:', err);
+      showToast('err', 'Gagal menyimpan absen pulang ke Firestore. Periksa koneksi internet.');
     }
   };
 
   // === Barcode Actions ===
   const handleLogBarcodeEvent = (log: BarcodeLog) => {
-    setBarcodeLogs((prev) => [log, ...prev]);
+    if (user?.uid) {
+      saveBarcodeLogToFirestore(log, user.uid).catch((err) =>
+        console.error('Barcode log Firestore error:', err)
+      );
+    }
     const activeToken = getAccessToken();
     if (sheetConnection && activeToken) {
       appendBarcodeRowToSheet(activeToken, sheetConnection.spreadsheetId, log).catch(() => {});
@@ -1192,13 +1154,15 @@ export default function App() {
       status: 'Terverifikasi',
       timestamp: now.toISOString(),
     };
-    setBarcodeLogs((prev) => [log, ...prev]);
-
+    if (user?.uid) {
+      saveBarcodeLogToFirestore(log, user.uid).catch((err) =>
+        console.error('Barcode log Firestore error:', err)
+      );
+    }
     const activeToken = getAccessToken();
     if (sheetConnection && activeToken) {
       appendBarcodeRowToSheet(activeToken, sheetConnection.spreadsheetId, log).catch((err) => {
         console.error('Gagal kirim log barcode ke Google Sheets:', err);
-        addSyncLog('push', `Gagal mengirim log barcode ${emp.name} ke GSheet`, 0);
       });
     }
 
@@ -1249,38 +1213,20 @@ export default function App() {
       showToast('err', 'Akses ditolak: hanya Admin yang dapat mengubah data karyawan.');
       return;
     }
-    const exists = employees.some((e) => e.id === emp.id);
-    const nextEmps = exists
-      ? employees.map((e) => (e.id === emp.id ? emp : e))
-      : [emp, ...employees];
+    const prevEmp = employees.find((e) => e.id === emp.id);
+    const exists = Boolean(prevEmp);
 
     const runSave = async () => {
-      setEmployees(nextEmps);
       try {
-        const synced = await pushSnapshotIfConnected(
-          { ...currentSnapshot(), employees: nextEmps },
-          `${exists ? 'Edit' : 'Tambah'} karyawan ${emp.name}`
-        );
-        if (synced) {
-          showToast('ok', `Data ${emp.name} berhasil disimpan & tersinkron ke Google Sheets.`);
-        } else {
-          showToast('err', `Data ${emp.name} hanya tersimpan lokal — Google Sheets belum terhubung / sesi habis.`);
-        }
+        await saveEmployeeToFirestore(emp, prevEmp?.email);
+        showToast('ok', `Data ${emp.name} tersimpan real-time di Firebase Firestore.`);
       } catch (err) {
-        handleApiError(err, 'Tersimpan lokal, gagal menyinkronkan ke Google Sheets.');
+        console.error('Save employee Firestore error:', err);
+        showToast('err', `Gagal menyimpan data ${emp.name} ke Firestore.`);
       }
     };
 
-    if (sheetConnection) {
-      openConfirm({
-        title: exists ? `Perbarui Data ${emp.name}?` : `Tambahkan ${emp.name} ke Google Sheets?`,
-        description: `Perubahan akan disimpan di aplikasi dan dikirim ke tab Karyawan pada "${sheetConnection.title}".`,
-        confirmLabel: 'Simpan & Sinkron',
-        onConfirm: () => runConfirmed(runSave),
-      });
-    } else {
-      runSave();
-    }
+    void runSave();
   };
 
   const handleDeleteEmployee = (emp: Employee) => {
@@ -1290,23 +1236,17 @@ export default function App() {
     }
     openConfirm({
       title: `Hapus Karyawan ${emp.name}?`,
-      description: `Data ${emp.nik} — ${emp.name} akan dihapus dari direktori${
-        sheetConnection ? ` dan tab Karyawan pada "${sheetConnection.title}"` : ''
-      }.`,
+      description: `Data ${emp.nik} — ${emp.name} dan akses login email ${emp.email} akan dicabut secara real-time di seluruh perangkat.`,
       confirmLabel: 'Hapus',
       destructive: true,
       onConfirm: () =>
         runConfirmed(async () => {
-          const nextEmps = employees.filter((e) => e.id !== emp.id);
-          setEmployees(nextEmps);
           try {
-            await pushSnapshotIfConnected(
-              { ...currentSnapshot(), employees: nextEmps },
-              `Hapus karyawan ${emp.nik}`
-            );
+            await deleteEmployeeFromFirestore(emp);
             showToast('info', `${emp.name} telah dihapus.`);
           } catch (err) {
-            handleApiError(err, 'Gagal menghapus di Google Sheets.');
+            console.error('Delete employee Firestore error:', err);
+            showToast('err', 'Gagal menghapus karyawan di Firestore.');
           }
         }),
     });
@@ -1331,15 +1271,16 @@ export default function App() {
       onConfirm: () =>
         runConfirmed(async () => {
           const template = generate100EmployeeTemplate(userEmail || PRIMARY_OWNER_EMAIL, userDisplayName);
-          setEmployees(template);
+          if (!user?.uid) return;
           try {
-            await pushSnapshotIfConnected(
+            await importSnapshotToFirestore(
               { ...currentSnapshot(), employees: template },
-              'Membuat template 100 karyawan + 3 admin'
+              user.uid
             );
-            showToast('ok', 'Template 100 Karyawan + 3 Admin berhasil dibuat.');
+            showToast('ok', 'Template 100 Karyawan + 3 Admin berhasil disimpan ke Firestore.');
           } catch (err) {
-            handleApiError(err, 'Template dibuat lokal, gagal mendorong ke Google Sheets.');
+            console.error('Template Firestore error:', err);
+            showToast('err', 'Gagal menyimpan template ke Firestore.');
           }
         }),
     });
@@ -1357,16 +1298,13 @@ export default function App() {
       confirmLabel: 'Simpan Koreksi',
       onConfirm: () =>
         runConfirmed(async () => {
-          const next = attendance.map((a) => (a.id === rec.id ? rec : a));
-          setAttendance(next);
           try {
-            await pushSnapshotIfConnected(
-              { ...currentSnapshot(), attendance: next },
-              `Koreksi absensi ${rec.employeeName} (${rec.date})`
-            );
-            showToast('ok', 'Koreksi absensi berhasil disimpan.');
+            const exists = attendance.some((a) => a.id === rec.id);
+            await saveAttendanceAdminInFirestore(rec, user?.uid || 'admin', exists);
+            showToast('ok', 'Koreksi absensi berhasil disimpan real-time.');
           } catch (err) {
-            handleApiError(err, 'Gagal memperbarui Google Sheets.');
+            console.error('Save attendance error:', err);
+            showToast('err', 'Gagal menyimpan koreksi absensi di Firestore.');
           }
         }),
     });
@@ -1384,16 +1322,12 @@ export default function App() {
       destructive: true,
       onConfirm: () =>
         runConfirmed(async () => {
-          const next = attendance.filter((a) => a.id !== rec.id);
-          setAttendance(next);
           try {
-            await pushSnapshotIfConnected(
-              { ...currentSnapshot(), attendance: next },
-              `Hapus absensi ${rec.employeeName} (${rec.date})`
-            );
+            await deleteAttendanceFromFirestore(rec.id);
             showToast('info', 'Catatan absensi telah dihapus.');
           } catch (err) {
-            handleApiError(err, 'Gagal menghapus di Google Sheets.');
+            console.error('Delete attendance error:', err);
+            showToast('err', 'Gagal menghapus absensi di Firestore.');
           }
         }),
     });
@@ -1432,24 +1366,30 @@ export default function App() {
         )
       : shifts;
 
-    setMapLocations(next);
-    if (renamedFrom) {
-      setEmployees(nextEmployees);
-      setShifts(nextShifts);
-    }
     void (async () => {
       try {
-        const synced = await pushSnapshotIfConnected(
-          { ...currentSnapshot(), mapLocations: next, employees: nextEmployees, shifts: nextShifts },
-          `${exists ? 'Edit' : 'Tambah'} kantor cabang ${loc.name}`
-        );
-        if (synced) {
-          showToast('ok', `Kantor cabang "${loc.name}" disimpan & tersinkron ke Google Sheets.`);
-        } else {
-          showToast('err', `Kantor cabang "${loc.name}" hanya tersimpan lokal — Google Sheets belum terhubung / sesi habis.`);
+        await saveLocationToFirestore(loc);
+        if (renamedFrom) {
+          await Promise.all([
+            ...employees
+              .filter((e) => (e.branch || '').trim().toLowerCase() === renamedFrom)
+              .map((e) =>
+                saveEmployeeToFirestore(
+                  { ...e, branch: loc.name, updatedAt: new Date().toISOString(), updatedBy: userEmail },
+                  e.email
+                )
+              ),
+            ...shifts
+              .filter((s) => (s.branch || '').trim().toLowerCase() === renamedFrom)
+              .map((s) =>
+                saveShiftToFirestore({ ...s, branch: loc.name, updatedAt: new Date().toISOString() })
+              ),
+          ]);
         }
+        showToast('ok', `Kantor cabang "${loc.name}" tersimpan real-time di Firestore.`);
       } catch (err) {
-        handleApiError(err, 'Tersimpan lokal, gagal sinkron GSheet.');
+        console.error('Save location error:', err);
+        showToast('err', 'Gagal menyimpan kantor cabang ke Firestore.');
       }
     })();
   };
@@ -1462,36 +1402,34 @@ export default function App() {
     openConfirm({
       title: `Hapus Kantor Cabang "${loc.name}"?`,
       description:
-        'Titik geofence ini dihapus dari Lokasi_Map dan nama cabang terkait pada Karyawan/Jadwal Shift ikut dikosongkan.',
+        'Titik geofence ini dihapus dan nama cabang terkait pada Karyawan/Jadwal Shift ikut dikosongkan secara real-time.',
       confirmLabel: 'Hapus Cabang',
       destructive: true,
       onConfirm: () =>
         runConfirmed(async () => {
           const targetKey = loc.name.trim().toLowerCase();
-          const next = mapLocations.filter((l) => l.id !== loc.id);
-          const nextEmployees = employees.map((e) =>
-            (e.branch || '').trim().toLowerCase() === targetKey
-              ? { ...e, branch: '', updatedAt: new Date().toISOString(), updatedBy: userEmail }
-              : e
-          );
-          const nextShifts = shifts.map((s) =>
-            (s.branch || '').trim().toLowerCase() === targetKey
-              ? { ...s, branch: '', updatedAt: new Date().toISOString() }
-              : s
-          );
-          setMapLocations(next);
-          setEmployees(nextEmployees);
-          setShifts(nextShifts);
-          await pushSnapshotIfConnected(
-            {
-              ...currentSnapshot(),
-              mapLocations: next,
-              employees: nextEmployees,
-              shifts: nextShifts,
-            },
-            `Hapus kantor cabang ${loc.name}`
-          ).catch((err) => handleApiError(err, 'Gagal menghapus lokasi di Google Sheets.'));
-          showToast('info', `Kantor cabang "${loc.name}" dihapus.`);
+          try {
+            await deleteLocationFromFirestore(loc.id);
+            await Promise.all([
+              ...employees
+                .filter((e) => (e.branch || '').trim().toLowerCase() === targetKey)
+                .map((e) =>
+                  saveEmployeeToFirestore(
+                    { ...e, branch: '', updatedAt: new Date().toISOString(), updatedBy: userEmail },
+                    e.email
+                  )
+                ),
+              ...shifts
+                .filter((s) => (s.branch || '').trim().toLowerCase() === targetKey)
+                .map((s) =>
+                  saveShiftToFirestore({ ...s, branch: '', updatedAt: new Date().toISOString() })
+                ),
+            ]);
+            showToast('info', `Kantor cabang "${loc.name}" dihapus.`);
+          } catch (err) {
+            console.error('Delete location error:', err);
+            showToast('err', 'Gagal menghapus kantor cabang di Firestore.');
+          }
         }),
     });
   };
@@ -1505,34 +1443,33 @@ export default function App() {
     openConfirm({
       title: `Hapus Semua ${mapLocations.length} Kantor Cabang & Geo Tag?`,
       description:
-        'Semua titik lokasi di tab Lokasi_Map akan dikosongkan dan nama cabang yang terhapus pada data Karyawan/Jadwal Shift juga akan dikosongkan agar hanya Admin yang menambahkan kembali.',
+        'Semua titik lokasi akan dikosongkan dan nama cabang terkait pada data Karyawan/Jadwal Shift ikut dikosongkan secara real-time.',
       confirmLabel: 'Hapus Semua',
       destructive: true,
       onConfirm: () =>
         runConfirmed(async () => {
-          const nextEmployees = employees.map((e) =>
-            e.branch && removedNames.has(e.branch.trim().toLowerCase())
-              ? { ...e, branch: '', updatedAt: new Date().toISOString(), updatedBy: userEmail }
-              : e
-          );
-          const nextShifts = shifts.map((s) =>
-            s.branch && removedNames.has(s.branch.trim().toLowerCase())
-              ? { ...s, branch: '', updatedAt: new Date().toISOString() }
-              : s
-          );
-          setMapLocations([]);
-          setEmployees(nextEmployees);
-          setShifts(nextShifts);
-          await pushSnapshotIfConnected(
-            {
-              ...currentSnapshot(),
-              mapLocations: [],
-              employees: nextEmployees,
-              shifts: nextShifts,
-            },
-            'Mengosongkan semua lokasi kantor cabang & geo tag'
-          ).catch((err) => handleApiError(err, 'Gagal mengosongkan Lokasi_Map di Google Sheets.'));
-          showToast('ok', 'Semua lokasi kantor cabang dan geo tag berhasil dikosongkan.');
+          try {
+            await clearAllLocationsInFirestore(mapLocations.map((l) => l.id));
+            await Promise.all([
+              ...employees
+                .filter((e) => e.branch && removedNames.has(e.branch.trim().toLowerCase()))
+                .map((e) =>
+                  saveEmployeeToFirestore(
+                    { ...e, branch: '', updatedAt: new Date().toISOString(), updatedBy: userEmail },
+                    e.email
+                  )
+                ),
+              ...shifts
+                .filter((s) => s.branch && removedNames.has(s.branch.trim().toLowerCase()))
+                .map((s) =>
+                  saveShiftToFirestore({ ...s, branch: '', updatedAt: new Date().toISOString() })
+                ),
+            ]);
+            showToast('ok', 'Semua lokasi kantor cabang dan geo tag berhasil dikosongkan.');
+          } catch (err) {
+            console.error('Clear locations error:', err);
+            showToast('err', 'Gagal mengosongkan kantor cabang di Firestore.');
+          }
         }),
     });
   };
@@ -1549,23 +1486,21 @@ export default function App() {
             approvedBy: '',
           }
         : leave;
-    const nextLeaves = [safeLeave, ...leaves];
-    setLeaves(nextLeaves);
-    const activeToken = getAccessToken();
-    if (sheetConnection && activeToken) {
-      try {
-        await appendLeaveRowToSheet(activeToken, sheetConnection.spreadsheetId, safeLeave);
-        setSheetConnection((prev) =>
-          prev
-            ? { ...prev, lastSyncedAt: new Date().toISOString(), lastSyncDirection: 'push' }
-            : null
-        );
-        addSyncLog('push', `Pengajuan ${leave.type} ${leave.employeeName} dikirim ke Cuti_Izin`, 1);
-      } catch (err) {
-        handleApiError(err, 'Pengajuan tersimpan lokal, gagal mengirim ke Google Sheets.');
-      }
+    if (!user?.uid) {
+      showToast('err', 'Sesi login belum siap. Silakan coba lagi.');
+      return;
     }
-    showToast('ok', `Pengajuan ${leave.type} berhasil dikirim.`);
+    try {
+      await createLeaveInFirestore(safeLeave, user.uid);
+      showToast('ok', `Pengajuan ${leave.type} berhasil dikirim secara real-time.`);
+      const activeToken = getAccessToken();
+      if (sheetConnection && activeToken) {
+        appendLeaveRowToSheet(activeToken, sheetConnection.spreadsheetId, safeLeave).catch(() => {});
+      }
+    } catch (err) {
+      console.error('Create leave error:', err);
+      showToast('err', 'Gagal mengirim pengajuan ke Firestore.');
+    }
   };
 
   const handleUpdateLeave = (leave: LeaveRequest) => {
@@ -1573,30 +1508,15 @@ export default function App() {
       showToast('err', 'Akses ditolak: hanya Admin yang dapat memproses/mengubah pengajuan cuti.');
       return;
     }
-    const nextLeaves = leaves.map((l) => (l.id === leave.id ? leave : l));
-    const applyUpdate = async () => {
-      setLeaves(nextLeaves);
+    void (async () => {
       try {
-        await pushSnapshotIfConnected(
-          { ...currentSnapshot(), leaves: nextLeaves },
-          `Perbarui pengajuan ${leave.type} ${leave.employeeName} (${leave.status})`
-        );
+        await updateLeaveInFirestore(leave);
         showToast('ok', `Pengajuan ${leave.employeeName} diperbarui (${leave.status}).`);
       } catch (err) {
-        handleApiError(err, 'Tersimpan lokal, gagal menyinkronkan ke Google Sheets.');
+        console.error('Update leave error:', err);
+        showToast('err', 'Gagal memperbarui pengajuan di Firestore.');
       }
-    };
-
-    if (sheetConnection) {
-      openConfirm({
-        title: `Perbarui Pengajuan ${leave.employeeName}?`,
-        description: `Status ${leave.type} tanggal ${leave.startDate} akan disimpan sebagai "${leave.status}" dan dikirim ke tab Cuti_Izin.`,
-        confirmLabel: 'Simpan & Sinkron',
-        onConfirm: () => runConfirmed(applyUpdate),
-      });
-    } else {
-      applyUpdate();
-    }
+    })();
   };
 
   const handleDeleteLeave = (leave: LeaveRequest) => {
@@ -1606,23 +1526,17 @@ export default function App() {
     }
     openConfirm({
       title: `Hapus Pengajuan ${leave.employeeName}?`,
-      description: `Pengajuan ${leave.type} tanggal ${leave.startDate} akan dihapus permanen${
-        sheetConnection ? ` dari tab Cuti_Izin pada "${sheetConnection.title}"` : ''
-      }.`,
+      description: `Pengajuan ${leave.type} tanggal ${leave.startDate} akan dihapus permanen.`,
       confirmLabel: 'Hapus',
       destructive: true,
       onConfirm: () =>
         runConfirmed(async () => {
-          const nextLeaves = leaves.filter((l) => l.id !== leave.id);
-          setLeaves(nextLeaves);
           try {
-            await pushSnapshotIfConnected(
-              { ...currentSnapshot(), leaves: nextLeaves },
-              `Hapus pengajuan ${leave.type} ${leave.employeeName}`
-            );
+            await deleteLeaveFromFirestore(leave.id);
             showToast('info', 'Pengajuan telah dihapus.');
           } catch (err) {
-            handleApiError(err, 'Gagal menghapus pengajuan di Google Sheets.');
+            console.error('Delete leave error:', err);
+            showToast('err', 'Gagal menghapus pengajuan di Firestore.');
           }
         }),
     });
@@ -1637,16 +1551,17 @@ export default function App() {
     openConfirm({
       title: 'Simpan Pengaturan Sistem?',
       description:
-        'Perubahan jam shift, toleransi terlambat, radius geofence, dan daftar 3 email Admin akan langsung berlaku.',
+        'Perubahan jam shift, toleransi terlambat, radius geofence, dan daftar 3 email Admin akan langsung berlaku secara real-time di seluruh perangkat.',
       confirmLabel: 'Simpan Pengaturan',
       onConfirm: () =>
         runConfirmed(async () => {
-          setSettings(next);
-          await pushSnapshotIfConnected(
-            { ...currentSnapshot(), settings: next },
-            'Memperbarui pengaturan sistem'
-          ).catch((err) => handleApiError(err, 'Gagal menyimpan pengaturan ke Google Sheets.'));
-          showToast('ok', 'Pengaturan sistem berhasil diperbarui.');
+          try {
+            await saveSettingsToFirestore(next);
+            showToast('ok', 'Pengaturan sistem berhasil diperbarui real-time.');
+          } catch (err) {
+            console.error('Save settings error:', err);
+            showToast('err', 'Gagal menyimpan pengaturan ke Firestore.');
+          }
         }),
     });
   };
@@ -1656,13 +1571,6 @@ export default function App() {
     const list: { id: string; title: string; desc: string }[] = [];
     const today = todayISO();
     if (effectiveRole === 'admin') {
-      if (!sheetConnection) {
-        list.push({
-          id: 'no-sheet',
-          title: 'Google Sheets belum terhubung',
-          desc: 'Buka menu Google Sheets untuk membuat atau menghubungkan spreadsheet 2 arah.',
-        });
-      }
       const outRadius = attendance.filter((a) => a.date === today && !a.inGeofence).length;
       if (outRadius > 0) {
         list.push({
@@ -2223,26 +2131,6 @@ export default function App() {
           </div>
         )}
 
-        {/* Disconnected Google Sheets Warning Banner */}
-        {!sheetConnection && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-red-500/35 bg-red-500/10 px-4 py-2.5 text-xs text-red-200 sm:px-7">
-            <span>
-              {effectiveRole === 'admin'
-                ? 'Google Sheets belum terhubung di perangkat/domain ini — data absen hanya tersimpan lokal.'
-                : 'Perangkat ini belum terhubung ke Google Sheets perusahaan — minta Admin membagikan tautan lengkap dengan ?sheet=ID_SPREADSHEET.'}
-            </span>
-            {effectiveRole === 'admin' && (
-              <button
-                type="button"
-                onClick={() => setActiveNav('gsheet')}
-                className="font-semibold text-[#F5D87D] underline whitespace-nowrap"
-              >
-                Hubungkan Google Sheets
-              </button>
-            )}
-          </div>
-        )}
-
         {/* Toast Notification */}
         {toast && (
           <div
@@ -2482,60 +2370,32 @@ export default function App() {
                     showToast('err', 'Akses ditolak: hanya Admin yang dapat menambah slip gaji.');
                     return;
                   }
-                  const nextPayslips = [slip, ...payslips];
-                  setPayslips(nextPayslips);
-                  const activeToken = getAccessToken();
-                  if (sheetConnection && activeToken) {
-                    try {
-                      await appendPayslipRowToSheet(
-                        activeToken,
-                        sheetConnection.spreadsheetId,
-                        slip
-                      );
-                      setSheetConnection((prev) =>
-                        prev
-                          ? { ...prev, lastSyncedAt: new Date().toISOString(), lastSyncDirection: 'push' }
-                          : null
-                      );
-                      addSyncLog(
-                        'push',
-                        `Slip gaji ${slip.employeeName} (${slip.period}) ditambahkan ke Slip_Gaji`,
-                        1
-                      );
-                    } catch (err) {
-                      handleApiError(err, 'Slip gaji tersimpan lokal, gagal mengirim ke Google Sheets.');
+                  try {
+                    await savePayslipToFirestore(slip, false);
+                    showToast('ok', `Slip gaji ${slip.employeeName} (${slip.period}) tersimpan real-time.`);
+                    const activeToken = getAccessToken();
+                    if (sheetConnection && activeToken) {
+                      appendPayslipRowToSheet(activeToken, sheetConnection.spreadsheetId, slip).catch(() => {});
                     }
+                  } catch (err) {
+                    console.error('Create payslip error:', err);
+                    showToast('err', 'Gagal menyimpan slip gaji ke Firestore.');
                   }
-                  showToast('ok', `Slip gaji ${slip.employeeName} (${slip.period}) berhasil disimpan.`);
                 }}
                 onUpdatePayslip={(slip) => {
                   if (realRole !== 'admin' || effectiveRole !== 'admin') {
                     showToast('err', 'Akses ditolak: hanya Admin yang dapat mengubah slip gaji.');
                     return;
                   }
-                  const nextPayslips = payslips.map((p) => (p.id === slip.id ? slip : p));
-                  const applyUpdate = async () => {
-                    setPayslips(nextPayslips);
+                  void (async () => {
                     try {
-                      await pushSnapshotIfConnected(
-                        { ...currentSnapshot(), payslips: nextPayslips },
-                        `Perbarui slip gaji ${slip.employeeName} (${slip.period})`
-                      );
-                      showToast('ok', `Slip gaji ${slip.employeeName} diperbarui.`);
+                      await savePayslipToFirestore(slip, true);
+                      showToast('ok', `Slip gaji ${slip.employeeName} diperbarui real-time.`);
                     } catch (err) {
-                      handleApiError(err, 'Tersimpan lokal, gagal menyinkronkan ke Google Sheets.');
+                      console.error('Update payslip error:', err);
+                      showToast('err', 'Gagal memperbarui slip gaji di Firestore.');
                     }
-                  };
-                  if (sheetConnection) {
-                    openConfirm({
-                      title: `Perbarui Slip Gaji ${slip.employeeName}?`,
-                      description: `Perubahan slip gaji periode ${slip.period} (${slip.status}) akan dikirim ke tab Slip_Gaji pada "${sheetConnection.title}".`,
-                      confirmLabel: 'Simpan & Sinkron',
-                      onConfirm: () => runConfirmed(applyUpdate),
-                    });
-                  } else {
-                    applyUpdate();
-                  }
+                  })();
                 }}
                 onDeletePayslip={(slip) => {
                   if (realRole !== 'admin' || effectiveRole !== 'admin') {
@@ -2544,23 +2404,17 @@ export default function App() {
                   }
                   openConfirm({
                     title: `Hapus Slip Gaji ${slip.employeeName}?`,
-                    description: `Slip gaji periode ${slip.period} akan dihapus permanen${
-                      sheetConnection ? ` dari tab Slip_Gaji pada "${sheetConnection.title}"` : ''
-                    }.`,
+                    description: `Slip gaji periode ${slip.period} akan dihapus permanen.`,
                     confirmLabel: 'Hapus',
                     destructive: true,
                     onConfirm: () =>
                       runConfirmed(async () => {
-                        const nextPayslips = payslips.filter((p) => p.id !== slip.id);
-                        setPayslips(nextPayslips);
                         try {
-                          await pushSnapshotIfConnected(
-                            { ...currentSnapshot(), payslips: nextPayslips },
-                            `Hapus slip gaji ${slip.employeeName} (${slip.period})`
-                          );
+                          await deletePayslipFromFirestore(slip.id);
                           showToast('info', `Slip gaji ${slip.employeeName} dihapus.`);
                         } catch (err) {
-                          handleApiError(err, 'Gagal menghapus slip gaji di Google Sheets.');
+                          console.error('Delete payslip error:', err);
+                          showToast('err', 'Gagal menghapus slip gaji di Firestore.');
                         }
                       }),
                   });
@@ -2587,32 +2441,15 @@ export default function App() {
                     showToast('err', 'Akses ditolak: hanya Admin yang dapat mengubah jadwal shift.');
                     return;
                   }
-                  const exists = shifts.some((s) => s.id === shift.id);
-                  const nextShifts = exists
-                    ? shifts.map((s) => (s.id === shift.id ? shift : s))
-                    : [...shifts, shift];
-                  const applySave = async () => {
-                    setShifts(nextShifts);
+                  void (async () => {
                     try {
-                      await pushSnapshotIfConnected(
-                        { ...currentSnapshot(), shifts: nextShifts },
-                        `${exists ? 'Edit' : 'Tambah'} jadwal shift ${shift.name} (${shift.clockIn}-${shift.clockOut})`
-                      );
-                      showToast('ok', `Jadwal shift "${shift.name}" disimpan.`);
+                      await saveShiftToFirestore(shift);
+                      showToast('ok', `Jadwal shift "${shift.name}" tersimpan real-time.`);
                     } catch (err) {
-                      handleApiError(err, 'Tersimpan lokal, gagal menyinkronkan ke Google Sheets.');
+                      console.error('Save shift error:', err);
+                      showToast('err', 'Gagal menyimpan jadwal shift ke Firestore.');
                     }
-                  };
-                  if (sheetConnection) {
-                    openConfirm({
-                      title: exists ? `Perbarui ${shift.name}?` : `Tambahkan ${shift.name}?`,
-                      description: `Cabang: ${shift.branch || 'Semua Cabang'} · Jam ${shift.clockIn} – ${shift.clockOut} WIB (toleransi ${shift.lateToleranceMinutes} menit) akan dikirim ke tab Jadwal_Shift pada "${sheetConnection.title}".`,
-                      confirmLabel: 'Simpan & Sinkron',
-                      onConfirm: () => runConfirmed(applySave),
-                    });
-                  } else {
-                    applySave();
-                  }
+                  })();
                 }}
                 onDeleteShift={(shift) => {
                   if (realRole !== 'admin' || effectiveRole !== 'admin') {
@@ -2621,23 +2458,17 @@ export default function App() {
                   }
                   openConfirm({
                     title: `Hapus Jadwal ${shift.name}?`,
-                    description: `Shift ${shift.code} (${shift.clockIn} – ${shift.clockOut}) akan dihapus${
-                      sheetConnection ? ` dari tab Jadwal_Shift pada "${sheetConnection.title}"` : ''
-                    }.`,
+                    description: `Shift ${shift.code} (${shift.clockIn} – ${shift.clockOut}) akan dihapus permanen.`,
                     confirmLabel: 'Hapus',
                     destructive: true,
                     onConfirm: () =>
                       runConfirmed(async () => {
-                        const nextShifts = shifts.filter((s) => s.id !== shift.id);
-                        setShifts(nextShifts);
                         try {
-                          await pushSnapshotIfConnected(
-                            { ...currentSnapshot(), shifts: nextShifts },
-                            `Hapus jadwal shift ${shift.name}`
-                          );
+                          await deleteShiftFromFirestore(shift.id);
                           showToast('info', `Jadwal shift "${shift.name}" dihapus.`);
                         } catch (err) {
-                          handleApiError(err, 'Gagal menghapus jadwal shift di Google Sheets.');
+                          console.error('Delete shift error:', err);
+                          showToast('err', 'Gagal menghapus jadwal shift di Firestore.');
                         }
                       }),
                   });
@@ -2654,13 +2485,12 @@ export default function App() {
                     updatedBy: userEmail,
                     source: 'app',
                   };
-                  const nextEmps = employees.map((e) => (e.id === emp.id ? updatedEmp : e));
-                  setEmployees(nextEmps);
-                  pushSnapshotIfConnected(
-                    { ...currentSnapshot(), employees: nextEmps },
-                    `Ubah shift ${emp.name} menjadi ${nextShiftLabel}`
-                  ).catch((err) => handleApiError(err, 'Gagal memperbarui shift di Google Sheets.'));
-                  showToast('ok', `Shift ${emp.name} diubah ke ${nextShiftLabel}.`);
+                  void saveEmployeeToFirestore(updatedEmp, emp.email)
+                    .then(() => showToast('ok', `Shift ${emp.name} diubah ke ${nextShiftLabel}.`))
+                    .catch((err) => {
+                      console.error('Update employee shift error:', err);
+                      showToast('err', 'Gagal memperbarui shift karyawan di Firestore.');
+                    });
                 }}
                 onSaveAttendance={handleSaveAttendance}
                 onCreateAttendance={(rec) => {
@@ -2668,29 +2498,15 @@ export default function App() {
                     showToast('err', 'Akses ditolak: hanya Admin yang dapat menambah absensi manual.');
                     return;
                   }
-                  const nextAtt = [rec, ...attendance];
-                  const applyCreate = async () => {
-                    setAttendance(nextAtt);
+                  void (async () => {
                     try {
-                      await pushSnapshotIfConnected(
-                        { ...currentSnapshot(), attendance: nextAtt },
-                        `Input manual Jam In/Out ${rec.employeeName} (${rec.date})`
-                      );
-                      showToast('ok', `Jam In/Out ${rec.employeeName} disimpan.`);
+                      await saveAttendanceAdminInFirestore(rec, user?.uid || 'admin', false);
+                      showToast('ok', `Jam In/Out ${rec.employeeName} tersimpan real-time.`);
                     } catch (err) {
-                      handleApiError(err, 'Tersimpan lokal, gagal mengirim ke Google Sheets.');
+                      console.error('Create attendance error:', err);
+                      showToast('err', 'Gagal menyimpan Jam In/Out ke Firestore.');
                     }
-                  };
-                  if (sheetConnection) {
-                    openConfirm({
-                      title: `Simpan Jam In/Out ${rec.employeeName}?`,
-                      description: `Catat ${rec.status} (${rec.clockIn} – ${rec.clockOut || '--:--'}) tanggal ${rec.date} ke tab Absensi.`,
-                      confirmLabel: 'Simpan & Sinkron',
-                      onConfirm: () => runConfirmed(applyCreate),
-                    });
-                  } else {
-                    applyCreate();
-                  }
+                  })();
                 }}
               />
             )}

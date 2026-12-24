@@ -49,7 +49,7 @@ export function SignedOutScreen({
               <p className="mt-1 text-xs text-[#C6BFA8]">PT Sigap Karya Bintang Marunda</p>
             </div>
           </div>
-          <span className="text-xs font-mono-tabular text-[#D4AF37]">Portal Absensi &amp; Google Sheets</span>
+          <span className="text-xs font-mono-tabular text-[#D4AF37]">Portal Absensi Real-Time Cloud</span>
         </header>
 
         <main className="my-12 grid items-center gap-12 lg:grid-cols-12">
@@ -59,12 +59,12 @@ export function SignedOutScreen({
             </p>
             <h1 className="mt-3 font-display text-3xl font-bold leading-tight text-[#F8F6F0] sm:text-4xl lg:text-5xl [text-wrap:balance]">
               Absensi Presisi dengan{' '}
-              <span className="gold-text-gradient">Sinkronisasi Google Sheets 2 Arah</span>
+              <span className="gold-text-gradient">Sinkronisasi Real-Time Lintas Perangkat</span>
             </h1>
             <p className="mt-5 max-w-xl text-base leading-relaxed text-[#CBC3B0]">
-              Kelola kehadiran 100 karyawan dan 3 admin secara real-time melalui absen masuk/pulang,
-              map tagging GPS dengan batas geofence, serta scan barcode / QR Code yang
-              terhubung langsung ke spreadsheet Google Anda.
+              Kelola kehadiran 100 karyawan dan 3 admin secara real-time di semua HP maupun laptop
+              melalui absen masuk/pulang, map tagging GPS dengan batas geofence, serta scan barcode
+              / QR Code. Backup ke Google Sheets tetap tersedia kapan saja.
             </p>
 
             <div className="mt-8 grid gap-4 sm:grid-cols-2">
@@ -98,9 +98,9 @@ export function SignedOutScreen({
               <div className="flex items-start gap-3 border-t border-[#D4AF37]/25 pt-4">
                 <Table2 className="mt-0.5 h-5 w-5 shrink-0 text-[#F2CA52]" />
                 <div>
-                  <h2 className="text-sm font-semibold text-[#F8F6F0]">Google Sheets 2 Arah</h2>
+                  <h2 className="text-sm font-semibold text-[#F8F6F0]">Cloud Real-Time &amp; Backup</h2>
                   <p className="mt-1 text-xs leading-relaxed text-[#A9A18E]">
-                    Perubahan di aplikasi maupun langsung di Google Sheets saling menyinkronkan data.
+                    Perubahan langsung tampil di semua perangkat via Firestore, plus ekspor/backup Google Sheets.
                   </p>
                 </div>
               </div>
@@ -244,7 +244,7 @@ export function SignedOutScreen({
 
         <footer className="flex flex-wrap items-center justify-between gap-4 border-t border-[#D4AF37]/20 pt-4 text-xs text-[#8F8776]">
           <span>© 2026 PT Sigap Karya Bintang Marunda</span>
-          <span>Data absensi terenkripsi dalam sesi dan tersinkron ke Google Sheets milik Anda</span>
+          <span>Data tersinkron real-time melalui cloud database aman dengan backup Google Sheets opsional</span>
         </footer>
       </div>
     </div>

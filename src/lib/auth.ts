@@ -1,17 +1,14 @@
-import { initializeApp, getApps } from 'firebase/app';
 import {
-  getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   User,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { auth } from './firebase';
+
+export { auth };
 
 export const SHEETS_SCOPES = ['https://www.googleapis.com/auth/spreadsheets'];
-
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
-export const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();
 SHEETS_SCOPES.forEach((scope) => provider.addScope(scope));
@@ -30,8 +27,8 @@ export const initAuth = (
       if (cachedAccessToken) {
         onAuthSuccess?.(user, cachedAccessToken);
       } else if (!isSigningIn) {
-        cachedAccessToken = null;
-        onAuthFailure?.();
+        // Still allow Firestore-only real-time sessions without forcing Sheets re-auth when signed in
+        onAuthSuccess?.(user, '');
       }
     } else {
       cachedAccessToken = null;
@@ -45,17 +42,14 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
     isSigningIn = true;
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('Tidak dapat memperoleh token akses Google Sheets. Silakan coba masuk kembali.');
-    }
-    cachedAccessToken = credential.accessToken;
+    cachedAccessToken = credential?.accessToken || '';
     return { user: result.user, accessToken: cachedAccessToken };
   } finally {
     isSigningIn = false;
   }
 };
 
-export const getAccessToken = (): string | null => cachedAccessToken;
+export const getAccessToken = (): string | null => cachedAccessToken || null;
 
 export const clearAccessToken = () => {
   cachedAccessToken = null;

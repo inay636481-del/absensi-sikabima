@@ -1,0 +1,264 @@
+{
+  "entities": {
+    "Employee": {
+      "title": "Employee",
+      "description": "Data karyawan SIKABIMA yang diinput Admin untuk akses login email Google.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nik": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "division": { "type": "string", "maxLength": 80 },
+        "position": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "enum": ["admin", "karyawan"] },
+        "status": { "type": "string", "enum": ["Aktif", "Cuti", "Nonaktif"] },
+        "shift": { "type": "string", "maxLength": 80 },
+        "branch": { "type": "string", "maxLength": 120 },
+        "barcodeActive": { "type": "boolean" },
+        "barcodeCode": { "type": "string", "maxLength": 120 },
+        "updatedBy": { "type": "string", "maxLength": 180 },
+        "source": { "type": "string", "enum": ["app", "gsheet"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "nik", "name", "email", "role", "status", "barcodeActive", "updatedAt"]
+    },
+    "EmployeeAccess": {
+      "title": "EmployeeAccess",
+      "description": "Dokumen kontrol akses RBAC berdasarkan email yang disinkronkan oleh Admin.",
+      "type": "object",
+      "properties": {
+        "empId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "role": { "type": "string", "enum": ["admin", "karyawan"] },
+        "status": { "type": "string", "enum": ["Aktif", "Cuti", "Nonaktif"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["empId", "email", "role", "status", "updatedAt"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Catatan absen masuk/pulang karyawan secara real-time.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "nik": { "type": "string", "maxLength": 40 },
+        "employeeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "division": { "type": "string", "maxLength": 80 },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "clockIn": { "type": "string", "maxLength": 16 },
+        "clockOut": { "type": "string", "maxLength": 16 },
+        "method": { "type": "string", "enum": ["absen", "map", "barcode"] },
+        "status": { "type": "string", "enum": ["Hadir", "Terlambat", "Izin", "Sakit", "Alpa"] },
+        "locationLabel": { "type": "string", "maxLength": 160 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "distanceMeters": { "type": "number" },
+        "inGeofence": { "type": "boolean" },
+        "barcodeVerified": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 500 },
+        "source": { "type": "string", "enum": ["app", "gsheet"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "employeeName", "email", "date", "clockIn", "clockOut", "method", "status", "inGeofence", "barcodeVerified", "createdAt", "updatedAt"]
+    },
+    "MapLocation": {
+      "title": "MapLocation",
+      "description": "Data kantor cabang & geo-tag radius absensi (khusus Admin).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchCode": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 300 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "radiusMeters": { "type": "number" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "lat", "lng", "radiusMeters", "active", "updatedAt"]
+    },
+    "BarcodeLog": {
+      "title": "BarcodeLog",
+      "description": "Log audit scan barcode masuk/pulang dan cetak kartu.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "nik": { "type": "string", "maxLength": 40 },
+        "employeeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "action": { "type": "string", "enum": ["Scan Masuk", "Scan Pulang", "Cetak Kartu"] },
+        "scannerLabel": { "type": "string", "maxLength": 200 },
+        "barcodeCode": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["Terverifikasi", "Gagal"] },
+        "timestamp": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "employeeName", "email", "action", "status", "timestamp", "createdAt"]
+    },
+    "LeaveRequest": {
+      "title": "LeaveRequest",
+      "description": "Pengajuan izin, sakit, tukar jaga, atau lembur karyawan.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "nik": { "type": "string", "maxLength": 40 },
+        "employeeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "division": { "type": "string", "maxLength": 80 },
+        "branch": { "type": "string", "maxLength": 120 },
+        "type": { "type": "string", "enum": ["Sakit", "Keperluan Keluarga", "Tukar Jaga", "Lembur"] },
+        "startDate": { "type": "string", "maxLength": 10 },
+        "endDate": { "type": "string", "maxLength": 10 },
+        "startTime": { "type": "string", "maxLength": 16 },
+        "endTime": { "type": "string", "maxLength": 16 },
+        "totalHours": { "type": "number" },
+        "swapName": { "type": "string", "maxLength": 120 },
+        "swapShift": { "type": "string", "maxLength": 80 },
+        "swapVendor": { "type": "string", "maxLength": 120 },
+        "reason": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["Menunggu", "Disetujui", "Ditolak"] },
+        "approvedBy": { "type": "string", "maxLength": 180 },
+        "adminNote": { "type": "string", "maxLength": 400 },
+        "source": { "type": "string", "enum": ["app", "gsheet"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "employeeName", "email", "type", "startDate", "endDate", "status", "createdAt", "updatedAt"]
+    },
+    "ShiftSchedule": {
+      "title": "ShiftSchedule",
+      "description": "Jadwal shift kerja per kantor cabang.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "branch": { "type": "string", "maxLength": 120 },
+        "clockIn": { "type": "string", "maxLength": 16 },
+        "clockOut": { "type": "string", "maxLength": 16 },
+        "lateToleranceMinutes": { "type": "number" },
+        "active": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 400 },
+        "source": { "type": "string", "enum": ["app", "gsheet"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "clockIn", "clockOut", "lateToleranceMinutes", "active", "updatedAt"]
+    },
+    "Payslip": {
+      "title": "Payslip",
+      "description": "Slip gaji karyawan (Draft hanya Admin, Terkirim bisa dilihat karyawan bersangkutan).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "period": { "type": "string", "maxLength": 7 },
+        "paymentDate": { "type": "string", "maxLength": 10 },
+        "nik": { "type": "string", "maxLength": 40 },
+        "employeeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "division": { "type": "string", "maxLength": 80 },
+        "position": { "type": "string", "maxLength": 80 },
+        "branch": { "type": "string", "maxLength": 120 },
+        "basicSalary": { "type": "number" },
+        "allowance": { "type": "number" },
+        "transportMeal": { "type": "number" },
+        "overtimePay": { "type": "number" },
+        "bonus": { "type": "number" },
+        "totalEarnings": { "type": "number" },
+        "bpjsHealth": { "type": "number" },
+        "bpjsEmployment": { "type": "number" },
+        "taxPph21": { "type": "number" },
+        "otherDeduction": { "type": "number" },
+        "totalDeductions": { "type": "number" },
+        "netSalary": { "type": "number" },
+        "status": { "type": "string", "enum": ["Draft", "Terkirim"] },
+        "note": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "maxLength": 180 },
+        "source": { "type": "string", "enum": ["app", "gsheet"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "period", "employeeName", "email", "status", "netSalary", "createdAt", "updatedAt"]
+    },
+    "OfficeSettings": {
+      "title": "OfficeSettings",
+      "description": "Pengaturan global perusahaan dan ID Google Sheets opsional.",
+      "type": "object",
+      "properties": {
+        "companyName": { "type": "string", "maxLength": 160 },
+        "appSubtitle": { "type": "string", "maxLength": 160 },
+        "shiftStart": { "type": "string", "maxLength": 16 },
+        "shiftEnd": { "type": "string", "maxLength": 16 },
+        "lateToleranceMinutes": { "type": "number" },
+        "defaultRadiusMeters": { "type": "number" },
+        "maxAdmins": { "type": "number" },
+        "maxEmployees": { "type": "number" },
+        "adminEmails": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyName", "shiftStart", "shiftEnd", "lateToleranceMinutes", "defaultRadiusMeters", "updatedAt"]
+    },
+    "SheetLink": {
+      "title": "SheetLink",
+      "description": "Referensi spreadsheet Google Sheets untuk backup/ekspor opsional antar perangkat Admin.",
+      "type": "object",
+      "properties": {
+        "spreadsheetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "url": { "type": "string", "maxLength": 400 },
+        "updatedBy": { "type": "string", "maxLength": 180 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["spreadsheetId", "title", "url", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/employees/{empId}": {
+      "schema": { "$ref": "#/entities/Employee" },
+      "description": "Data karyawan terdaftar; Admin penuh, Karyawan hanya dokumen miliknya sendiri."
+    },
+    "/employee_access/{emailKey}": {
+      "schema": { "$ref": "#/entities/EmployeeAccess" },
+      "description": "Dokumen lookup RBAC server-side berdasarkan email yang dinormalisasi."
+    },
+    "/attendance/{recordId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Absen masuk/pulang real-time; Admin penuh, Karyawan hanya miliknya sendiri."
+    },
+    "/locations/{locationId}": {
+      "schema": { "$ref": "#/entities/MapLocation" },
+      "description": "Kantor cabang & geo-tag; tulis hanya Admin, baca oleh karyawan aktif."
+    },
+    "/barcode_logs/{logId}": {
+      "schema": { "$ref": "#/entities/BarcodeLog" },
+      "description": "Log scan barcode; Admin penuh, Karyawan hanya membuat & melihat miliknya sendiri."
+    },
+    "/leaves/{leaveId}": {
+      "schema": { "$ref": "#/entities/LeaveRequest" },
+      "description": "Pengajuan cuti/izin/lembur/tukar jaga; Karyawan buat dengan status Menunggu, Admin setujui/tolak."
+    },
+    "/shifts/{shiftId}": {
+      "schema": { "$ref": "#/entities/ShiftSchedule" },
+      "description": "Jadwal shift; tulis hanya Admin, baca oleh karyawan aktif."
+    },
+    "/payslips/{payslipId}": {
+      "schema": { "$ref": "#/entities/Payslip" },
+      "description": "Slip gaji; Admin penuh, Karyawan hanya baca slip berstatus Terkirim miliknya sendiri."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/OfficeSettings" },
+      "description": "Pengaturan perusahaan (dokumen office) dan tautan spreadsheet opsional."
+    },
+    "/sheet_links/{linkId}": {
+      "schema": { "$ref": "#/entities/SheetLink" },
+      "description": "Metadata koneksi Google Sheets (khusus Admin)."
+    }
+  }
+}
