@@ -542,8 +542,22 @@ export default function App() {
         }
       }
     } catch (err) {
-      console.error('Login failed:', err);
-      setAuthNotice('Proses masuk dibatalkan atau pop-up diblokir. Izinkan pop-up lalu coba lagi.');
+      const code = err instanceof Error && 'code' in err ? err.code : undefined;
+      switch (code) {
+        case 'auth/unauthorized-domain':
+          setAuthNotice(`Login Google ditolak karena ${window.location.hostname} belum terdaftar di Firebase Authentication → Settings → Authorized domains. Hubungi pengelola Firebase.`);
+          break;
+        case 'auth/popup-blocked':
+          setAuthNotice('Browser memblokir pop-up Google. Izinkan pop-up untuk situs ini lalu coba lagi.');
+          break;
+        case 'auth/popup-closed-by-user':
+        case 'auth/cancelled-popup-request':
+          setAuthNotice('Jendela login Google ditutup sebelum proses selesai. Coba masuk kembali.');
+          break;
+        default:
+          console.error('Login failed:', err);
+          setAuthNotice('Login Google gagal. Coba lagi atau hubungi pengelola jika masalah berlanjut.');
+      }
     } finally {
       isHandlingLoginRef.current = false;
       setIsLoggingIn(false);
