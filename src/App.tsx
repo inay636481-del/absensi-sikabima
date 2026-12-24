@@ -216,6 +216,9 @@ export default function App() {
   const [syncLogs, setSyncLogs] = useState<SyncLogEntry[]>([]);
   const [pendingDiff, setPendingDiff] = useState<SyncDiffSummary | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [autoPushStatus, setAutoPushStatus] = useState<
+    'idle' | 'pending' | 'syncing' | 'needs-auth' | 'error'
+  >('idle');
   const [refreshTick, setRefreshTick] = useState(0);
 
   const toastTimerRef = useRef<number | null>(null);
@@ -223,6 +226,10 @@ export default function App() {
   const isWritingRef = useRef(false);
   const isAutoPullingRef = useRef(false);
   const lastLocalWriteAtRef = useRef(0);
+  const firestoreHydratedRef = useRef<Set<string>>(new Set());
+  const autoPushTimerRef = useRef<number | null>(null);
+  const lastPushedDigestRef = useRef<string>('');
+  const lastListenerErrAtRef = useRef<number>(0);
   const navScrollRef = useRef<HTMLElement | null>(null);
   const [navCanScrollDown, setNavCanScrollDown] = useState(false);
   const [navCanScrollUp, setNavCanScrollUp] = useState(false);
@@ -280,8 +287,11 @@ export default function App() {
       if (err instanceof SheetsApiError && err.status === 401) {
         clearAccessToken();
         setToken(null);
-        setNeedsAuth(true);
-        setAuthNotice('Sesi Google berakhir. Silakan masuk kembali untuk melanjutkan sinkronisasi.');
+        setAutoPushStatus('needs-auth');
+        showToast(
+          'info',
+          'Izin Google Sheets berakhir. Klik "Aktifkan Izin Google Sheets" di menu Google Sheets (data Firestore tetap aman & aktif).'
+        );
         return;
       }
       showToast('err', err instanceof Error ? err.message : fallbackMessage);
@@ -451,18 +461,38 @@ export default function App() {
     if (!firestoreReady || !user || needsAuth || !firestoreAccessRole) return;
     const signedEmail = (user.email || '').trim().toLowerCase();
     if (!signedEmail) return;
+    firestoreHydratedRef.current.clear();
     const unsub = subscribeSikabimaData({
       role: firestoreAccessRole,
       userEmail: signedEmail,
-      onEmployees: setEmployees,
-      onAttendance: setAttendance,
-      onLocations: setMapLocations,
-      onBarcodeLogs: setBarcodeLogs,
-      onLeaves: setLeaves,
+      onEmployees: (items) => {
+        firestoreHydratedRef.current.add('employees');
+        setEmployees(items);
+      },
+      onAttendance: (items) => {
+        firestoreHydratedRef.current.add('attendance');
+        setAttendance(items);
+      },
+      onLocations: (items) => {
+        firestoreHydratedRef.current.add('locations');
+        setMapLocations(items);
+      },
+      onBarcodeLogs: (items) => {
+        firestoreHydratedRef.current.add('barcode_logs');
+        setBarcodeLogs(items);
+      },
+      onLeaves: (items) => {
+        firestoreHydratedRef.current.add('leaves');
+        setLeaves(items);
+      },
       onShifts: (items) => {
+        firestoreHydratedRef.current.add('shifts');
         if (items.length > 0) setShifts(items);
       },
-      onPayslips: setPayslips,
+      onPayslips: (items) => {
+        firestoreHydratedRef.current.add('payslips');
+        setPayslips(items);
+      },
       onSettings: setSettings,
       onSheetLink: (link) => {
         if (link && link.spreadsheetId) {
@@ -474,16 +504,24 @@ export default function App() {
             tabs: prev?.tabs || [],
             lastSyncedAt: prev?.lastSyncedAt || link.updatedAt,
             lastSyncDirection: prev?.lastSyncDirection || null,
-            autoSyncEnabled: prev?.autoSyncEnabled ?? false,
+            autoSyncEnabled: prev?.autoSyncEnabled ?? true,
           }));
         }
       },
       onError: (err, source) => {
         console.error(`Firestore listener error (${source}):`, err);
+        const now = Date.now();
+        if (now - lastListenerErrAtRef.current > 8000) {
+          lastListenerErrAtRef.current = now;
+          showToast(
+            'err',
+            `Gagal memuat data real-time (${source}). Pastikan koneksi internet stabil dan akun terdaftar aktif.`
+          );
+        }
       },
     });
     return unsub;
-  }, [firestoreReady, user, needsAuth, firestoreAccessRole]);
+  }, [firestoreReady, user, needsAuth, firestoreAccessRole, showToast]);
 
   // Reconnect saved Sheet ID after sign-in (non-secret ID only)
   const reconnectSavedSheet = useCallback(
@@ -541,7 +579,99 @@ export default function App() {
     [addSyncLog, handleApiError, showToast]
   );
 
-  // Real-time sync is handled instantaneously by Firestore onSnapshot listeners above.
+  // Compute lightweight change digest so Firestore -> Google Sheets auto-push only fires on real changes
+  const snapshotDigest = useMemo(() => {
+    const part = <T extends { id: string }>(arr: T[], extra: (item: T) => string) =>
+      `${arr.length}:${arr.map((i) => `${i.id}@${extra(i)}`).join('|')}`;
+    return [
+      part(employees, (e) => `${e.updatedAt}:${e.status}:${e.role}:${e.branch}:${e.shift}`),
+      part(attendance, (a) => `${a.updatedAt}:${a.clockOut}:${a.status}`),
+      part(mapLocations, (l) => `${l.updatedAt}:${l.name}:${l.lat}:${l.lng}:${l.radiusMeters}`),
+      part(barcodeLogs, (b) => b.timestamp),
+      part(leaves, (l) => `${l.updatedAt}:${l.status}`),
+      part(shifts, (s) => `${s.updatedAt}:${s.clockIn}:${s.clockOut}`),
+      part(payslips, (p) => `${p.updatedAt}:${p.status}:${p.netSalary}`),
+      settings.updatedAt,
+    ].join('##');
+  }, [employees, attendance, mapLocations, barcodeLogs, leaves, shifts, payslips, settings.updatedAt]);
+
+  // Automatic Real-Time Mirror: Firestore -> Google Sheets (Admin session with active OAuth token)
+  useEffect(() => {
+    if (!firestoreReady || needsAuth || firestoreAccessRole !== 'admin' || !sheetConnection) {
+      setAutoPushStatus('idle');
+      return;
+    }
+    if (!sheetConnection.autoSyncEnabled) {
+      setAutoPushStatus('idle');
+      return;
+    }
+    const activeToken = token || getAccessToken();
+    if (!activeToken) {
+      setAutoPushStatus('needs-auth');
+      return;
+    }
+    // Safety guard: never push until ALL 7 Firestore collections have delivered their initial snapshot
+    if (firestoreHydratedRef.current.size < 7) {
+      return;
+    }
+    if (snapshotDigest === lastPushedDigestRef.current) {
+      return;
+    }
+    if (autoPushTimerRef.current) {
+      window.clearTimeout(autoPushTimerRef.current);
+    }
+    setAutoPushStatus('pending');
+    autoPushTimerRef.current = window.setTimeout(async () => {
+      if (isWritingRef.current || isAutoPullingRef.current) return;
+      const freshToken = getAccessToken();
+      if (!freshToken) {
+        setAutoPushStatus('needs-auth');
+        return;
+      }
+      isWritingRef.current = true;
+      setAutoPushStatus('syncing');
+      try {
+        const snap = currentSnapshot();
+        const rows = await pushAllDataToSheet(freshToken, sheetConnection.spreadsheetId, snap);
+        lastPushedDigestRef.current = snapshotDigest;
+        lastLocalWriteAtRef.current = Date.now();
+        setSheetConnection((prev) =>
+          prev
+            ? { ...prev, lastSyncedAt: new Date().toISOString(), lastSyncDirection: 'push' }
+            : null
+        );
+        addSyncLog('push', 'Sinkron otomatis real-time Firestore → Google Sheets', rows);
+        setAutoPushStatus('idle');
+      } catch (err) {
+        console.error('Auto-push Firestore -> GSheet failed:', err);
+        if (err instanceof SheetsApiError && err.status === 401) {
+          clearAccessToken();
+          setToken(null);
+          setAutoPushStatus('needs-auth');
+        } else {
+          setAutoPushStatus('error');
+        }
+      } finally {
+        isWritingRef.current = false;
+      }
+    }, 1500);
+
+    return () => {
+      if (autoPushTimerRef.current) {
+        window.clearTimeout(autoPushTimerRef.current);
+        autoPushTimerRef.current = null;
+      }
+    };
+  }, [
+    firestoreReady,
+    needsAuth,
+    firestoreAccessRole,
+    sheetConnection,
+    token,
+    snapshotDigest,
+    currentSnapshot,
+    addSyncLog,
+  ]);
 
   const handleLogin = async () => {
     setIsLoggingIn(true);
@@ -653,6 +783,9 @@ export default function App() {
     setLeaves([]);
     setPayslips([]);
     setSheetConnection(null);
+    firestoreHydratedRef.current.clear();
+    lastPushedDigestRef.current = '';
+    setAutoPushStatus('idle');
   };
 
   const handleSelectPortalLogin = (portal: UserRole) => {
@@ -704,13 +837,59 @@ export default function App() {
     try {
       const rows = await pushAllDataToSheet(activeToken, sheetConnection.spreadsheetId, nextSnapshot);
       lastLocalWriteAtRef.current = Date.now();
+      lastPushedDigestRef.current = snapshotDigest;
       setSheetConnection((prev) =>
         prev ? { ...prev, lastSyncedAt: new Date().toISOString(), lastSyncDirection: 'push' } : null
       );
+      setAutoPushStatus('idle');
       addSyncLog('push', reason, rows);
       return true;
     } finally {
       isWritingRef.current = false;
+    }
+  };
+
+  // Re-activate Google Sheets OAuth permission without signing out of Firestore
+  const handleReauthSheets = async () => {
+    if (realRole !== 'admin' || effectiveRole !== 'admin') {
+      showToast('err', 'Hanya Admin yang dapat mengaktifkan izin sinkronisasi Google Sheets.');
+      return;
+    }
+    setIsSyncing(true);
+    isHandlingLoginRef.current = true;
+    try {
+      const res = await googleSignIn();
+      if (!res?.accessToken) {
+        showToast(
+          'err',
+          'Izin Google Sheets belum dicentang saat login. Silakan coba lagi dan izinkan akses Google Sheets.'
+        );
+        return;
+      }
+      setUser(res.user);
+      setToken(res.accessToken);
+      setAutoPushStatus('idle');
+      lastPushedDigestRef.current = '';
+      if (sheetConnection?.spreadsheetId) {
+        const meta = await getSpreadsheetMeta(res.accessToken, sheetConnection.spreadsheetId);
+        setSheetConnection((prev) =>
+          prev
+            ? {
+                ...prev,
+                title: meta.title,
+                url: meta.url,
+                tabs: meta.tabs,
+                autoSyncEnabled: true,
+              }
+            : null
+        );
+      }
+      showToast('ok', 'Izin Google Sheets aktif! Auto-kirim real-time berjalan kembali.');
+    } catch (err) {
+      handleApiError(err, 'Gagal mengaktifkan ulang izin Google Sheets.');
+    } finally {
+      isHandlingLoginRef.current = false;
+      setIsSyncing(false);
     }
   };
 
@@ -791,6 +970,7 @@ export default function App() {
         });
       }
       setPendingDiff(null);
+      lastPushedDigestRef.current = '';
       setSheetConnection({
         spreadsheetId: id,
         title: meta.title,
@@ -798,7 +978,7 @@ export default function App() {
         tabs: meta.tabs,
         lastSyncedAt: new Date().toISOString(),
         lastSyncDirection: 'pull',
-        autoSyncEnabled: false,
+        autoSyncEnabled: true,
       });
       addSyncLog(
         'pull',
@@ -838,7 +1018,14 @@ export default function App() {
 
   const handlePullFromSheet = () => {
     const activeToken = getAccessToken();
-    if (!activeToken || !sheetConnection) return;
+    if (!activeToken) {
+      showToast(
+        'info',
+        'Izin Google Sheets belum aktif pada sesi ini. Klik "Aktifkan Izin Google Sheets" terlebih dahulu.'
+      );
+      return;
+    }
+    if (!sheetConnection) return;
     openConfirm({
       title: 'Tarik Perubahan dari Google Sheets?',
       description: `Data di aplikasi akan diperbarui dengan isi terbaru dari "${sheetConnection.title}" (termasuk semua baris yang Anda edit langsung di Google Sheets).`,
@@ -891,7 +1078,14 @@ export default function App() {
 
   const handlePushToSheet = () => {
     const activeToken = getAccessToken();
-    if (!activeToken || !sheetConnection) return;
+    if (!activeToken) {
+      showToast(
+        'info',
+        'Izin Google Sheets belum aktif pada sesi ini. Klik "Aktifkan Izin Google Sheets" terlebih dahulu.'
+      );
+      return;
+    }
+    if (!sheetConnection) return;
     const snap = currentSnapshot();
     openConfirm({
       title: 'Timpa Google Sheets dengan Data Aplikasi?',
@@ -925,7 +1119,14 @@ export default function App() {
 
   const handlePreviewDiff = async () => {
     const activeToken = getAccessToken();
-    if (!activeToken || !sheetConnection) return;
+    if (!activeToken) {
+      showToast(
+        'info',
+        'Izin Google Sheets belum aktif pada sesi ini. Klik "Aktifkan Izin Google Sheets" terlebih dahulu.'
+      );
+      return;
+    }
+    if (!sheetConnection) return;
     setIsSyncing(true);
     try {
       const remote = await pullAllDataFromSheet(
@@ -945,7 +1146,15 @@ export default function App() {
 
   const handleTwoWayMerge = () => {
     const activeToken = getAccessToken();
-    if (!activeToken || !sheetConnection) {
+    if (!activeToken) {
+      showToast(
+        'info',
+        'Izin Google Sheets belum aktif pada sesi ini. Klik "Aktifkan Izin Google Sheets" terlebih dahulu.'
+      );
+      setActiveNav('gsheet');
+      return;
+    }
+    if (!sheetConnection) {
       setActiveNav('gsheet');
       return;
     }
@@ -2543,6 +2752,9 @@ export default function App() {
                 syncLogs={syncLogs}
                 pendingDiff={pendingDiff}
                 isSyncing={isSyncing}
+                sheetsTokenActive={Boolean(token)}
+                autoPushStatus={autoPushStatus}
+                onReauthSheets={handleReauthSheets}
                 onCreateNewSheet={handleCreateNewSheet}
                 onConnectExistingSheet={handleConnectExistingSheet}
                 onDisconnectSheet={handleDisconnectSheet}

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownToLine,
   ArrowLeftRight,
   ArrowUpFromLine,
@@ -27,6 +28,9 @@ interface SheetsSyncViewProps {
   syncLogs: SyncLogEntry[];
   pendingDiff: SyncDiffSummary | null;
   isSyncing: boolean;
+  sheetsTokenActive: boolean;
+  autoPushStatus: 'idle' | 'pending' | 'syncing' | 'needs-auth' | 'error';
+  onReauthSheets: () => void;
   onCreateNewSheet: (title: string) => void;
   onConnectExistingSheet: (urlOrId: string) => void;
   onDisconnectSheet: () => void;
@@ -43,6 +47,9 @@ export function SheetsSyncView({
   syncLogs,
   pendingDiff,
   isSyncing,
+  sheetsTokenActive,
+  autoPushStatus,
+  onReauthSheets,
   onCreateNewSheet,
   onConnectExistingSheet,
   onDisconnectSheet,
@@ -81,8 +88,9 @@ export function SheetsSyncView({
             Sinkronisasi Google Sheets (2 Arah)
           </h1>
           <p className="mt-1 text-sm text-[#A9A18E]">
-            Edit absensi dan data 100 karyawan langsung dari aplikasi atau langsung di Google Sheets
-            — keduanya saling menyinkronkan.
+            Semua HP &amp; laptop tersinkron instan (&lt;1 detik) lewat{' '}
+            <strong className="text-[#F5D87D]">Firebase Firestore</strong>. Google Sheets otomatis
+            menerima setiap perubahan terbaru selama sesi izin Admin aktif.
           </p>
         </div>
         {sheetConnection && (
@@ -97,6 +105,33 @@ export function SheetsSyncView({
           </a>
         )}
       </div>
+
+      {!sheetsTokenActive && effectiveRole === 'admin' && (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-500/45 bg-amber-500/10 px-5 py-4">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+            <div>
+              <p className="text-sm font-semibold text-amber-200">
+                Izin Google Sheets Perlu Diaktifkan Ulang
+              </p>
+              <p className="mt-0.5 text-xs leading-relaxed text-amber-100/80">
+                Sinkronisasi real-time antar HP/laptop tetap berjalan normal lewat Firestore. Namun
+                izin Google Sheets berakhir setelah halaman di-refresh atau setelah 1 jam, sehingga
+                update otomatis ke Google Sheets tertunda sampai Anda mengaktifkannya lagi.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onReauthSheets}
+            disabled={isSyncing}
+            className="gold-btn inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+            Aktifkan Izin Google Sheets
+          </button>
+        </div>
+      )}
 
       {!sheetConnection ? (
         <div className="grid gap-6 lg:grid-cols-2">
@@ -221,7 +256,7 @@ export function SheetsSyncView({
                     onChange={(e) => onToggleAutoSync(e.target.checked)}
                     className="accent-[#D4AF37]"
                   />
-                  Auto-tarik (15 dtk)
+                  Auto-kirim Real-Time ke GSheet
                 </label>
                 <button
                   type="button"
@@ -229,7 +264,7 @@ export function SheetsSyncView({
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/45 bg-[#1B170E] px-3 py-1.5 text-xs font-medium text-[#F5D87D] hover:bg-[#262013] whitespace-nowrap shrink-0"
                 >
                   {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  {copiedLink ? 'Tautan Tersalin' : 'Salin Link Karyawan'}
+                  {copiedLink ? 'Tautan Tersalin' : 'Salin Link Aplikasi'}
                 </button>
                 {effectiveRole === 'admin' && (
                   <button
@@ -243,9 +278,38 @@ export function SheetsSyncView({
                 )}
               </div>
             </div>
-            <div className="mt-4 rounded-xl border border-[#D4AF37]/20 bg-[#0A0907] px-3.5 py-2.5 text-xs text-[#CFC8B8]">
-              <span className="text-[#A9A18E]">Bagikan link ini ke karyawan agar otomatis terhubung ke Google Sheets ini: </span>
-              <span className="break-all font-mono-tabular text-[#F5D87D]">{shareUrl}</span>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D4AF37]/20 bg-[#0A0907] px-3.5 py-2.5 text-xs text-[#CFC8B8]">
+              <span>
+                Status auto-kirim ke Google Sheets:{' '}
+                <strong
+                  className={
+                    !sheetConnection.autoSyncEnabled
+                      ? 'text-[#A9A18E]'
+                      : autoPushStatus === 'syncing' || autoPushStatus === 'pending'
+                      ? 'text-[#F5D87D]'
+                      : autoPushStatus === 'needs-auth'
+                      ? 'text-amber-300'
+                      : autoPushStatus === 'error'
+                      ? 'text-red-400'
+                      : 'text-emerald-400'
+                  }
+                >
+                  {!sheetConnection.autoSyncEnabled
+                    ? 'Mode Manual (nonaktif)'
+                    : autoPushStatus === 'syncing'
+                    ? 'Sedang mengirim perubahan...'
+                    : autoPushStatus === 'pending'
+                    ? 'Menjadwalkan kirim otomatis...'
+                    : autoPushStatus === 'needs-auth'
+                    ? 'Tertunda — klik "Aktifkan Izin Google Sheets" di atas'
+                    : autoPushStatus === 'error'
+                    ? 'Gagal kirim — cek tombol Sinkron / Izin'
+                    : 'Aktif Real-Time (Firestore → Google Sheets)'}
+                </strong>
+              </span>
+              <span className="font-mono-tabular text-[11px] text-[#A9A18E]">
+                Sinkron HP/Laptop: Firestore Live
+              </span>
             </div>
 
             {/* 2-Way Actions */}
@@ -372,12 +436,15 @@ export function SheetsSyncView({
                   <strong className="text-[#F5D87D]">Lokasi_Map</strong> (jangan ubah baris header pertama).
                 </li>
                 <li>
-                  Kembali ke aplikasi lalu klik <strong className="text-[#F5D87D]">Tarik dari GSheet</strong>{' '}
-                  atau aktifkan <strong className="text-[#F5D87D]">Auto-tarik (15 dtk)</strong>.
+                  Saat <strong className="text-[#F5D87D]">Auto-kirim Real-Time ke GSheet</strong>{' '}
+                  aktif dan izin Google Sheets menyala, setiap absen karyawan dari HP maupun editan
+                  Admin otomatis dikirim ke Google Sheets dalam ~1–2 detik.
                 </li>
                 <li>
-                  Saat Admin mengubah data di aplikasi, gunakan <strong className="text-[#F5D87D]">Sinkron 2 Arah</strong>{' '}
-                  untuk menggabungkan kedua sisi tanpa kehilangan editan terbaru.
+                  Jika Anda mengedit langsung di Google Sheets, kembali ke halaman ini lalu klik{' '}
+                  <strong className="text-[#F5D87D]">Tarik dari GSheet</strong> atau{' '}
+                  <strong className="text-[#F5D87D]">Sinkron 2 Arah</strong> agar perubahan ikut
+                  masuk ke Firestore dan seluruh perangkat karyawan.
                 </li>
               </ol>
             </section>
